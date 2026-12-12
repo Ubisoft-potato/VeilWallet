@@ -49,7 +49,7 @@ public struct BridgeQuote: Codable, Sendable {
     public let sendAmount: BigUInt
     public let minimumLD: BigUInt
     public let quotedAt: Date
-    public var isExpired: Bool { Date().timeIntervalSince(quotedAt) > 90 }
+    public var isExpired: Bool { !(0...90).contains(Date().timeIntervalSince(quotedAt)) }
     public var absoluteMinimumEnforced: Bool { source.bridgeProtocol == .stargateV2 }
     public var record: BridgeTransferRecord {
         .init(sourceID: source.id, destinationID: destination.id, sender: sender, recipient: recipient, sourceOFT: sourceOFT, destinationOFT: destinationOFT, amount: String(amount), minimumDestination: String(minimumDestination))
@@ -65,9 +65,22 @@ public struct BridgeTransferRecord: Codable, Sendable {
     public let destinationOFT: String
     public let amount: String
     public let minimumDestination: String
+    public var verifiedSourceHash: String?
     public var guid: String?
     public var destinationHash: String?
     public var destinationVerified: Bool?
+    public var receivedAmount: String?
+
+    public func delivered(for sourceHash: String) -> Bool {
+        destinationVerified == true && destinationHash != nil && guid != nil &&
+        verifiedSourceHash?.lowercased() == sourceHash.lowercased()
+    }
+
+    public mutating func invalidateDelivery() {
+        verifiedSourceHash = nil
+        destinationVerified = false
+        receivedAmount = nil
+    }
     public init(sourceID: String, destinationID: String, sender: String, recipient: String, sourceOFT: String, destinationOFT: String, amount: String, minimumDestination: String) {
         self.sourceID = sourceID; self.destinationID = destinationID; self.sender = sender; self.recipient = recipient
         self.sourceOFT = sourceOFT; self.destinationOFT = destinationOFT; self.amount = amount; self.minimumDestination = minimumDestination

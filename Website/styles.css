@@ -243,7 +243,9 @@ h2 {
   border-radius: 1rem;
   background: var(--surface);
 }
-.feature-copy { padding: clamp(1.3rem, 3vw, 2.15rem) clamp(1.3rem, 3vw, 2.15rem) 1.4rem; }
+.feature-copy { padding: clamp(1.3rem, 3vw, 2.15rem) clamp(1.3rem, 3vw, 2.15rem) 1rem; }
+.feature-copy .text-link { margin-top: .35rem; }
+.install .section-lede .text-link { display: inline; font: inherit; }
 h3 { font-size: clamp(1.35rem, 2.35vw, 2rem); font-weight: 650; line-height: 1.15; letter-spacing: -.035em; text-wrap: balance; }
 .feature-copy p, .transaction-copy > p:not(.kicker) {
   max-width: 42ch;
@@ -345,10 +347,13 @@ h3 { font-size: clamp(1.35rem, 2.35vw, 2rem); font-weight: 650; line-height: 1.1
   .install-guide { padding: 1.4rem 0 0; border: 0; border-top: 1px solid #514062; }
 }
 
+@media (max-width: 40rem) {
+  .feature-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media (max-width: 33rem) {
   .header-inner { min-height: 0; grid-template-columns: 1fr auto; gap: 0 1rem; padding-top: .5rem; }
   .nav { grid-column: 1 / -1; grid-row: 2; gap: .5rem 1.2rem; }
-  .feature-grid { grid-template-columns: minmax(0, 1fr); }
   .feature-figure img { height: auto; width: min(100%, 16rem); }
   .network-strip ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .network-strip li { gap: .3rem; font-size: .78rem; }

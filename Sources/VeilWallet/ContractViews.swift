@@ -2,62 +2,6 @@ import SwiftUI
 import WalletCore
 import BigInt
 
-struct ContractCallView: View {
-    @EnvironmentObject private var model: AppModel
-    @ViewState private var contract = ""
-    @ViewState private var signature = "balanceOf(address)"
-    @ViewState private var arguments = "[]"
-    @ViewState private var value = "0"
-    @ViewState private var result: String?
-    @ViewState private var error: String?
-    @ViewState private var busy = false
-    @ViewState private var preview: TransactionPreview?
-    var body: some View {
-        SheetFrame(title: L("message.evm_contract_call"), subtitle: model.chain.name + L("message.arguments_encoded_locally_reads_and_simulation_use_tor")) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 17) {
-                    FieldLabel(title: L("message.contract_address")) { TextField(L("placeholder.evm_address"), text: $contract).disabled(busy) }
-                    FieldLabel(title: L("message.canonical_function_signature")) { TextField(L("placeholder.contract_function"), text: $signature).disabled(busy) }
-                    FieldLabel(title: L("message.arguments_json_string_array_integers_use_base_units")) { TextEditor(text: $arguments).font(.system(size: 12, design: .monospaced)).frame(height: 90).disabled(busy) }
-                    Text(L("message.supports_address_int_uint8_256_bool_bytes_string_dynamic_arrays"))
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                    FieldLabel(title: L("message.attached_native_asset_93ac1172") + model.chain.symbol) { TextField("0", text: $value).disabled(busy) }
-                    if let result { Text(L("message.return_data") + result).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-                    ErrorText(text: error)
-                    HStack {
-                        Button(L("message.read_only_call")) { execute(write: false) }.disabled(busy || !model.ready)
-                        Spacer()
-                        if busy { ProgressView().controlSize(.small) }
-                        Button(L("message.simulate_and_preview_transaction")) { execute(write: true) }.buttonStyle(PrimaryButton()).disabled(busy || !model.ready || model.wallet?.canSign != true || !model.chain.canTransfer)
-                    }
-                }
-            }.frame(height: 430)
-        }.sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
-            if let preview { EVMReviewView(preview: preview).environmentObject(model) }
-        }
-    }
-    private func execute(write: Bool) {
-        busy = true; error = nil; result = nil
-        let rpc = model.client(); let selected = model.chainID; let wallet = model.walletID; let sender = model.address
-        Task {
-            defer { busy = false }
-            do {
-                guard let bytes = arguments.data(using: .utf8) else { throw WalletError.invalid(L("message.arguments_must_be_a_json_string_array")) }
-                let values = try JSONDecoder().decode([String].self, from: bytes)
-                let call = try ContractInvocation(contract: contract, signature: signature, arguments: values, nativeValue: Ethereum.parseUnits(value, decimals: rpc.chain.decimals))
-                if write {
-                    guard let sender else { throw WalletError.invalid(L("message.select_a_signing_account")) }
-                    let prepared = try await rpc.prepareContract(sender: sender, invocation: call)
-                    guard model.ready, model.chainID == selected, model.walletID == wallet else { return }; preview = prepared
-                } else {
-                    let bytes = try await rpc.readContract(call, sender: sender)
-                    guard model.ready, model.chainID == selected, model.walletID == wallet else { return }; result = "0x" + bytes.hexString
-                }
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-}
-
 struct DexSwapView: View {
     @EnvironmentObject private var model: AppModel
     @ViewState private var inputID = "native"
@@ -89,17 +33,27 @@ struct DexSwapView: View {
     #endif
     var body: some View {
         SheetFrame(title: L("message.dex_swap"), subtitle: model.chain.name + L("message.local_encoding_on_chain_quotes_through_tor")) {
-            ScrollView { swapContent }.frame(height: 570)
-        }.onAppear { if outputID.isEmpty { outputID = model.tokens.first?.id ?? "native" }; if venueID.isEmpty { venueID = DexCatalog.on(model.chainID).first?.id ?? "" } }
-            .onChange(of: inputID) { _, _ in quote = nil }.onChange(of: outputID) { _, _ in quote = nil }
-            .onChange(of: amount) { _, _ in quote = nil }.onChange(of: slippage) { _, _ in quote = nil }
+            ScrollView { swapContent }.frame(height: TradeLayout.height(reserving: 350))
+            if let progress { Text(LS(progress)).font(.system(size: 12)).foregroundStyle(.secondary) }
+            ErrorText(text: error)
+            TradeWindow(start: quote?.quotedAt, expired: { quote?.isExpired == true }) { ended in
+                swapActions(expired: ended)
+            }
+        }.onAppear { selectDefaults() }
+            .onChange(of: inputID) { _, _ in clearPricing() }.onChange(of: outputID) { _, _ in clearPricing() }
+            .onChange(of: amount) { _, _ in clearPricing() }.onChange(of: slippage) { _, _ in clearPricing() }
             .onChange(of: venueID) { _, _ in quote = nil; fee = "0"; viaWrapped = false; stable = false; poolID = "" }
             .onChange(of: fee) { _, _ in quote = nil }.onChange(of: stable) { _, _ in quote = nil }.onChange(of: viaWrapped) { _, _ in quote = nil }.onChange(of: poolID) { _, _ in quote = nil }
             .onChange(of: model.walletID) { _, _ in resetSession() }
-            .onChange(of: model.chainID) { _, _ in resetSession() }
+            .onChange(of: model.chainID) { _, _ in
+                resetSession(); inputID = "native"; outputID = ""; venueID = ""; amount = ""; selectDefaults()
+            }
             .onChange(of: model.profileID) { _, _ in resetSession() }
+            .onChange(of: model.epoch) { _, _ in resetSession() }
             .onDisappear { operation?.cancel() }
-            .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
+            .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } }), onDismiss: {
+                if submission?.isApproval == true && !busy && model.ready { perform(stage: .continueApproval) }
+            }) {
                 if let preview {
                     let isApproval = !preview.purpose.isSwap
                     let title = isApproval ? approvalRequirement.title : L("message.dex_swap")
@@ -112,28 +66,32 @@ struct DexSwapView: View {
                 }
             }
     }
+    private func selectDefaults() {
+        if outputID.isEmpty { outputID = model.tokens.first?.id ?? "native" }
+        guard venueID.isEmpty else { return }
+        let venues = DexCatalog.on(model.chainID)
+        let preferred = model.chainID == 56 ? "pancake-v3-56" : "uniswap-v3-" + String(model.chainID)
+        venueID = (venues.first { $0.id == preferred } ?? venues.first { !$0.usesPoolID } ?? venues.first)?.id ?? ""
+    }
     private var swapContent: some View {
         VStack(alignment: .leading, spacing: 16) {
+            TradeAvailability()
+            if let quote { quotePanel(quote) }
             if submission == nil { swapForm }
             if let submission { submissionPanel(submission) }
-            if let progress { Text(LS(progress)).font(.system(size: 12)).foregroundStyle(.secondary) }
-            if let quote { quotePanel(quote) }
-            ErrorText(text: error)
-            swapActions
         }
     }
     @ViewBuilder private var swapForm: some View {
-        Picker(L("message.dex_protocol_version"), selection: $venueID) { ForEach(DexCatalog.on(model.chainID)) { venue in Text(LK(venue.name)).tag(venue.id) } }.disabled(formLocked)
-        Picker(L("message.pay_asset"), selection: $inputID) { assets }.disabled(formLocked)
-        Picker(L("message.receive_asset"), selection: $outputID) { assets }.disabled(formLocked)
+        WalletChoiceField(title: L("message.dex_protocol_version"), selection: $venueID,
+                          options: DexCatalog.on(model.chainID).map { WalletChoice(id: $0.id, title: LK($0.name)) })
+            .disabled(formLocked)
+        SwapPairEditor(inputID: $inputID, outputID: $outputID, amount: $amount, slippage: $slippage).disabled(formLocked)
         if model.tokens.isEmpty { Text(L("message.add_an_erc_20_in_assets_using_its_correct_network")).font(.system(size: 12)).foregroundStyle(.orange) }
-        FieldLabel(title: L("message.amount_to_pay")) { TextField("0.00", text: $amount).disabled(formLocked) }
-        FieldLabel(title: L("message.slippage_limit_basis_points_50_0_5_maximum_1000")) { TextField("50", text: $slippage).disabled(formLocked) }
         if let venue = DexCatalog.find(venueID) {
-            if venue.usesFee { FieldLabel(title: venue.feeLabel + L("message.0_compare_common_tiers")) { TextField("0", text: $fee).disabled(formLocked) } }
+            if venue.usesFee { FieldLabel(title: venue.feeLabel + L("message.0_compare_common_tiers")) { WalletInput("0", text: $fee).disabled(formLocked) } }
             if venue.protocol == .solidly { Toggle(L("message.stable_asset_curve_pool"), isOn: $stable).disabled(formLocked) }
-            if venue.usesPoolID { FieldLabel(title: L("message.balancer_pool_contract_address_verify_with_a_trusted_source")) { TextField(L("placeholder.evm_address"), text: $poolID).disabled(formLocked) } }
-            if [.v2, .v2Avax, .v3, .v3Router02, .algebra, .solidly, .slipstream].contains(venue.protocol) { Toggle(L("message.route_through_the_wrapped_native_asset_two_hops"), isOn: $viaWrapped).disabled(formLocked) }
+            if venue.usesPoolID { FieldLabel(title: L("message.balancer_pool_contract_address_verify_with_a_trusted_source")) { WalletInput(L("placeholder.evm_address"), text: $poolID).disabled(formLocked) } }
+            if inputID != "native", outputID != "native", [.v2, .v2Avax, .v3, .v3Router02, .algebra, .solidly, .slipstream].contains(venue.protocol) { Toggle(L("message.route_through_the_wrapped_native_asset_two_hops"), isOn: $viaWrapped).disabled(formLocked) }
             if [.curve, .curveETH].contains(venue.protocol) { Text(L("message.this_curve_pool_has_no_on_chain_deadline_the_90")).font(.system(size: 11)).foregroundStyle(.orange) }
             if venue.usesPermit2 { Text(L("message.permit2_uses_two_approvals_an_exact_token_allowance_then_a")).font(.system(size: 11)).foregroundStyle(.orange) }
         }
@@ -148,6 +106,11 @@ struct DexSwapView: View {
                     .font(.system(size: 12))
                 ReviewDetail(submission.title + L("message.local_hash"), submission.hash)
                 Text(model.transactionStatus(hash: submission.hash)).font(.system(size: 12))
+                if let state = model.activities.first(where: { $0.hash == submission.hash })?.transaction?.observation,
+                   let count = state.confirmations, let needed = state.requiredConfirmations {
+                    ProgressView(value: Double(min(count, needed)), total: Double(max(1, needed))).tint(Color.veilAccent)
+                    Text(L("message.confirmations_0_local_threshold_1", count, needed)).font(.caption)
+                }
                 Text(submission.isApproval ? L("message.after_approval_confirmation_is_verified_a_fresh_quote_opens_the") : L("message.verify_the_receipt_and_final_amount_in_transactions_submission_does"))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Button(L("message.open_transactions")) { model.route = .activity; model.sheet = nil }
@@ -168,24 +131,28 @@ struct DexSwapView: View {
             }
         }
     }
-    private var swapActions: some View {
-        HStack {
+    private func swapActions(expired: Bool) -> some View {
+        ActionFlow {
             if let submission {
                 if !submission.isApproval || approvalStopped {
                     Button(submission.isApproval ? L("message.end_this_flow") : L("message.start_a_new_swap")) { self.submission = nil; quote = nil; progress = nil; approvalStopped = false }
                         .disabled(busy)
                 }
             } else {
-                Button(L("message.get_a_fresh_quote")) { perform(stage: .quote) }.disabled(busy || !model.ready || model.tokens.isEmpty)
+                if quote == nil || expired {
+                    Button { perform(stage: .quote) } label: { Text(L("message.get_a_fresh_quote")).frame(maxWidth: .infinity) }.buttonStyle(PrimaryButton())
+                        .disabled(busy || !model.ready || model.tokens.isEmpty || inputID == outputID || amount.isEmpty)
+                } else {
+                    Button(L("message.get_a_fresh_quote")) { perform(stage: .quote) }.disabled(busy || !model.ready)
+                }
             }
-            Spacer()
-            if busy { Button(L("message.cancel_request")) { operation?.cancel() }; ProgressView().controlSize(.small) }
+            if busy { HStack { Button(L("message.cancel_request")) { operation?.cancel() }; ProgressView().controlSize(.small) } }
             if submission?.isApproval == true && !approvalStopped {
                 Button(L("message.verify_approval_and_continue_swap")) { perform(stage: .continueApproval) }
                     .buttonStyle(PrimaryButton()).disabled(busy || !model.ready || model.wallet?.canSign != true)
-            } else if submission == nil {
+            } else if submission == nil && quote != nil && !expired {
                 Button(approvalRequirement == .none ? L("message.simulate_and_preview_swap") : L("message.preview") + approvalRequirement.title) { perform(stage: .preview) }
-                    .buttonStyle(PrimaryButton()).disabled(busy || !model.ready || quote == nil || model.wallet?.canSign != true)
+                    .buttonStyle(PrimaryButton()).disabled(expired || busy || !model.ready || quote == nil || model.wallet?.canSign != true)
             }
         }
     }
@@ -198,16 +165,22 @@ struct DexSwapView: View {
     private struct DexSubmission { let hash: String; let isApproval: Bool; let title: String }
     private enum Stage { case quote, preview, continueApproval }
     private var formLocked: Bool { busy || submission != nil }
-    private func resetSession() { operation?.cancel(); quote = nil; preview = nil; submission = nil; progress = nil; approvalStopped = false }
-    @ViewBuilder private var assets: some View {
-        Text(model.chain.symbol + L("message.native_asset")).tag("native")
-        ForEach(model.tokens) { token in Text(token.symbol + " · " + token.contract.prefix(10)).tag(token.id) }
+    private func clearPricing() {
+        if quote != nil || error != nil || progress != nil || approvalRequirement != .none {
+            quote = nil; error = nil; progress = nil; approvalRequirement = .none
+        }
+        if viaWrapped && (inputID == "native" || outputID == "native") { viaWrapped = false }
+    }
+    private func resetSession() {
+        operation?.cancel(); quote = nil; preview = nil; submission = nil; progress = nil
+        approvalStopped = false; approvalRequirement = .none; error = nil
     }
     private func outputAmount(_ value: BigUInt, quote: DexQuote) -> String {
         Ethereum.formatUnits(value, decimals: quote.output?.decimals ?? model.chain.decimals, precision: quote.output?.decimals ?? model.chain.decimals) + " " + (quote.output?.symbol ?? model.chain.symbol)
     }
     private func perform(stage: Stage) {
         busy = true; error = nil
+        if stage == .quote { quote = nil; progress = nil; approvalRequirement = .none }
         let rpc = model.client(); let session = model.epoch; let sender = model.address, walletID = model.walletID, chainID = model.chainID
         let isCurrentSelection = { model.epoch == session && model.walletID == walletID && model.chainID == chainID && model.address == sender }
         let input = model.tokens.first { $0.id == inputID }; let output = model.tokens.first { $0.id == outputID }
@@ -220,17 +193,27 @@ struct DexSwapView: View {
                 let dex = DexClient(rpc: rpc)
                 if stage == .continueApproval {
                     guard let submission, submission.isApproval else { return }
-                    let result = try await model.checkDexApproval(hash: submission.hash)
-                    guard !Task.isCancelled, model.ready, isCurrentSelection() else { return }
-                    switch result {
-                    case .waiting(let message): progress = message; return
-                    case .stopped(let message): progress = message; approvalStopped = true; return
-                    case .ready: progress = L("message.approval_confirmed_updating_the_quote_the_swap_still_requires_a")
+                    let until = ContinuousClock.now.advanced(by: .seconds(600))
+                    while true {
+                        try Task.checkCancellation()
+                        guard model.ready, isCurrentSelection() else { return }
+                        let result = try await model.checkDexApproval(hash: submission.hash)
+                        guard !Task.isCancelled, model.ready, isCurrentSelection() else { return }
+                        switch result {
+                        case .waiting(let message):
+                            progress = message
+                            guard ContinuousClock.now < until else { progress = L("trade.wait_limit"); return }
+                            try await Task.sleep(for: .seconds(10))
+                            continue
+                        case .stopped(let message): progress = message; approvalStopped = true; return
+                        case .ready: progress = L("message.approval_confirmed_updating_the_quote_the_swap_still_requires_a")
+                        }
+                        break
                     }
                 }
                 if stage != .preview {
                     let current = try await dex.quote(sender: sender, input: input, output: output, amount: amount, slippageBPS: bps, venueID: venueID, fee: rate, stable: stable, viaWrapped: viaWrapped, poolID: poolID.isEmpty ? nil : poolID)
-                    if stage == .quote, let pending = try await model.pendingDexApproval(for: current) {
+                    if let pending = try await model.pendingDexApproval(for: current) {
                         guard !Task.isCancelled, model.ready, isCurrentSelection() else { return }
                         submission = DexSubmission(hash: pending.hash, isApproval: true, title: pending.title)
                         quote = nil; progress = L("message.an_earlier_approval_is_still_unverified_verify_it_before_continuing"); return
@@ -284,18 +267,16 @@ struct EVMReviewView: View {
         SheetFrame(title: preview.replacement?.action.label ?? reviewTitle ?? preview.purpose.title, subtitle: model.chain.name + L("message.resimulated_and_revalidated_before_local_signing_and_tor_broadcast")) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    ErrorText(text: error)
                     if let hash {
-                        Panel(padding: 14) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                ReviewDetail(L("message.local_transaction_hash"), hash)
-                                Text(model.transactionStatus(hash: hash)).foregroundStyle(.secondary)
-                                if let submissionNotice { Text(LS(submissionNotice)).font(.system(size: 12)).foregroundStyle(.orange) }
-                                if let returnTitle { Button(returnTitle) { dismiss() }.buttonStyle(PrimaryButton()) }
-                            }
-                        }
+                        SavedTransactionPanel(hash: hash)
+                        if let submissionNotice { Text(LS(submissionNotice)).font(.system(size: 12)).foregroundStyle(.orange) }
+                        if let returnTitle { Button(returnTitle) { dismiss() }.buttonStyle(PrimaryButton()) }
                     }
-                    ReviewDetail(L("message.signing_account"), preview.sender)
+                    HStack {
+                        ReviewDetail(L("message.signing_account"), preview.sender)
+                        ClipboardCopyButton(text: preview.sender, title: L("message.copy_address"), iconOnly: true)
+                    }
+                    ReviewDetail(L("message.total_fee_budget"), formattedFee(preview.totalFeeBudget))
                     if preview.purpose.invocation == nil {
                         ReviewDetail(L("message.receiving_address"), preview.recipient)
                         if let token = preview.token { ReviewDetail(L("message.token_contract"), token.contract) }
@@ -304,12 +285,6 @@ struct EVMReviewView: View {
                         if !reference.hash.isEmpty { ReviewDetail(L("message.transaction_being_replaced"), reference.hash) }
                         Text(reference.action == .nonceRepair ? L("message.this_sends_zero_to_yourself_at_a_missing_nonce_and") : L("message.at_most_one_transaction_per_nonce_is_executed_on_the"))
                             .font(.system(size: 11)).foregroundStyle(.orange)
-                    }
-                    if let call = preview.purpose.invocation {
-                        ReviewDetail(L("message.target_contract"), call.contract); ReviewDetail(L("message.function"), call.signature)
-                        ForEach(Array(zip((try? ContractABI.types(call.signature)) ?? [], call.arguments).enumerated()), id: \.offset) { item in ReviewDetail(L("message.argument_0_1", item.offset + 1, item.element.0), item.element.1) }
-                        if call.signature == "approve(address,uint256)" { Text(L("message.approval_allows_this_spender_to_spend_tokens_from_the_current")).font(.system(size: 11)).foregroundStyle(.orange) }
-                        if call.signature == "approve(address,uint256)", call.arguments[1] == String((BigUInt(1) << 256) - 1) { Text(L("message.this_call_requests_an_unlimited_allowance")).foregroundStyle(.orange) }
                     }
                     if case .swap(let quote) = preview.purpose {
                         ReviewDetail(L("message.dex_route"), LK(quote.venueName) + " · " + quote.path.joined(separator: " → "))
@@ -323,27 +298,46 @@ struct EVMReviewView: View {
                         ReviewDetail(L("message.receiving_gas_paying_account"), intent.recipient)
                         Text(intent.kind == .deposit ? L("message.confirm_that_the_complete_note_is_backed_up_offline_before") : L("message.this_is_a_direct_withdrawal_the_current_account_pays_gas")).font(.system(size: 11)).foregroundStyle(.orange)
                     }
-                    ReviewDetail(L("message.attached_native_asset"), preview.amount + " " + preview.symbol)
+                    if let call = preview.purpose.invocation {
+                        ReviewDetail(L("message.target_contract"), call.contract); ReviewDetail(L("message.function"), call.signature)
+                        ForEach(Array(zip((try? ContractABI.types(call.signature)) ?? [], call.arguments).enumerated()), id: \.offset) { item in ReviewDetail(L("message.argument_0_1", item.offset + 1, item.element.0), item.element.1) }
+                        if call.signature == "approve(address,uint256)" { Text(L("message.approval_allows_this_spender_to_spend_tokens_from_the_current")).font(.system(size: 11)).foregroundStyle(.orange) }
+                        if call.signature == "approve(address,uint256)", call.arguments.last == String((BigUInt(1) << 256) - 1) { Text(L("message.this_call_requests_an_unlimited_allowance")).foregroundStyle(.orange) }
+                    }
+                    ReviewDetail(preview.token == nil ? L("message.attached_native_asset") : L("message.pay"), preview.amount + " " + preview.symbol)
                     ReviewDetail(L("field.chain_id_nonce"), "\(preview.transaction.chainID) / \(preview.transaction.nonce)")
                     ReviewDetail(L("message.gas_limit"), String(preview.transaction.gasLimit))
-                    ReviewDetail(L("message.maximum_priority_fee_gwei_1dad632d"), Ethereum.formatUnits(preview.transaction.maxFee, decimals: 9, precision: 9) + " / " + Ethereum.formatUnits(preview.transaction.maxPriorityFee, decimals: 9, precision: 9))
+                    if preview.transaction.mode == .legacy {
+                        ReviewDetail(L("fee.legacy_gas_price"), Ethereum.formatUnits(preview.transaction.maxFee, decimals: 9, precision: 9))
+                    } else {
+                        ReviewDetail(L("message.maximum_priority_fee_gwei_1dad632d"), Ethereum.formatUnits(preview.transaction.maxFee, decimals: 9, precision: 9) + " / " + Ethereum.formatUnits(preview.transaction.maxPriorityFee, decimals: 9, precision: 9))
+                    }
                     ReviewDetail(L("message.maximum_execution_fee"), formattedFee(preview.transaction.maximumFee))
-                    ReviewDetail(L("message.estimated_l1_data_operator_fee"), formattedFee(preview.additionalFees.l1DataFee) + " / " + formattedFee(preview.additionalFees.operatorFee))
-                    ReviewDetail(L("message.total_fee_budget"), formattedFee(preview.totalFeeBudget))
+                    if preview.additionalFees.budget > 0 {
+                        ReviewDetail(L("message.estimated_l1_data_operator_fee"), formattedFee(preview.additionalFees.l1DataFee) + " / " + formattedFee(preview.additionalFees.operatorFee))
+                    }
                     Text(L("message.node_simulation_checks_whether_this_call_reverts_it_does_not")).font(.system(size: 11)).foregroundStyle(.orange)
                     if hash == nil {
                         DisclosureGroup(L("message.custom_fees_preserve_nonce_and_transaction_intent")) {
                             VStack(alignment: .leading, spacing: 10) {
-                                FieldLabel(title: L("message.maximum_fee_legacy_gas_price_gwei")) { TextField(L("unit.gwei"), text: $maxFee) }
-                                if preview.transaction.mode == .eip1559 { FieldLabel(title: L("message.maximum_priority_fee_gwei")) { TextField(L("unit.gwei"), text: $tip) } }
+                                FieldLabel(title: L("message.maximum_fee_legacy_gas_price_gwei")) { WalletInput(L("unit.gwei"), text: $maxFee) }
+                                if preview.transaction.mode == .eip1559 { FieldLabel(title: L("message.maximum_priority_fee_gwei")) { WalletInput(L("unit.gwei"), text: $tip) } }
                                 Button(L("message.recalculate_and_update_fee_preview")) {
-                                    busy = true; error = nil
+                                    busy = true; error = nil; password = ""
                                     Task { defer { busy = false }; do { preview = try await model.client().reprice(preview, maxFeeGwei: maxFee, priorityFeeGwei: tip); replacementAccepted = false } catch { self.error = error.localizedDescription } }
                                 }.disabled(busy || !model.ready || maxFee.isEmpty)
-                            }.padding(.top, 10)
+                            }.padding(.top, 10).disabled(busy)
                         }
                         if preview.replacement != nil { Toggle(L("message.i_reviewed_the_replacement_and_its_increased_fee_budget"), isOn: $replacementAccepted) }
-                        FieldLabel(title: L("message.vault_password_verify_again_for_each_signature")) { SecureField(L("message.enter_password"), text: $password) }
+                    }
+                }
+            }.frame(height: TradeLayout.height(reserving: 365))
+            ErrorText(text: error)
+            if hash == nil {
+                if editedFees { ErrorText(text: L("trade.apply_fees")) }
+                TradeWindow(start: preview.reviewStart, expired: { preview.isExpired }) { expired in
+                    HStack(alignment: .bottom) {
+                        FieldLabel(title: L("message.vault_password_verify_again_for_each_signature")) { WalletSecureInput(L("message.enter_password"), text: $password) }
                         Button(busy ? L("message.signing_and_broadcasting") : L("message.confirm_sign_and_send")) {
                             busy = true; error = nil
                             let operation = model.epoch, walletID = model.walletID, started = Date(), reviewed = preview
@@ -366,11 +360,14 @@ struct EVMReviewView: View {
                                     }
                                 }
                             }
-                        }.buttonStyle(PrimaryButton()).disabled(busy || password.isEmpty || !model.ready || preview.isExpired || (preview.replacement != nil && !replacementAccepted))
+                        }.buttonStyle(PrimaryButton()).disabled(expired || editedFees || busy || password.isEmpty || !model.ready || preview.isExpired || (preview.replacement != nil && !replacementAccepted))
                     }
                 }
-            }.frame(height: 600)
+            }
         }.onAppear { maxFee = Ethereum.formatUnits(preview.transaction.maxFee, decimals: 9, precision: 9); tip = Ethereum.formatUnits(preview.transaction.maxPriorityFee, decimals: 9, precision: 9) }.onDisappear { password = "" }
+    }
+    private var editedFees: Bool {
+        !preview.feesMatch(maximum: maxFee, priority: tip)
     }
     private func formattedFee(_ value: BigUInt) -> String { Ethereum.formatUnits(value, decimals: model.chain.decimals, precision: model.chain.decimals) + " " + model.chain.symbol }
 }

@@ -59,10 +59,10 @@ public enum NetworkCatalog {
         let migrated = stored.map { original in
             guard let current = catalog[original.id] else { return original }
             var updated = original
-            if original.family == .tron, original.rpcURL == "https://api.trongrid.io" { updated.rpcURL = current.rpcURL }
+            if original.rpcSelectedByUser != true, original.family == .tron, original.rpcURL == "https://api.trongrid.io" { updated.rpcURL = current.rpcURL }
             guard original.isEVM else { return updated }
             // Fix known shipped mistakes only; never replace a user's custom endpoint.
-            if EVMNetworkSupport.previousDefaultRPCs[original.id]?.contains(original.rpcURL) == true { updated.rpcURL = current.rpcURL }
+            if original.rpcSelectedByUser != true, EVMNetworkSupport.previousDefaultRPCs[original.id]?.contains(original.rpcURL) == true { updated.rpcURL = current.rpcURL }
             updated.name = current.name; updated.symbol = current.symbol; updated.decimalsHint = current.decimalsHint
             return updated
         }

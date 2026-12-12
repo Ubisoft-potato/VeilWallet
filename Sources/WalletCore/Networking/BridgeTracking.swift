@@ -8,30 +8,77 @@ public struct BridgeStatus: Sendable {
 extension BridgeClient {
     /// Source confirmation is never reported as destination delivery. A supplied
     /// destination hash must match the source GUID and exact recipient on-chain.
-    public func status(record: BridgeTransferRecord, sourceHash: String, destinationHash: String? = nil) async throws -> BridgeStatus {
+    public func status(record: BridgeTransferRecord, sourceHash: String, destinationHash: String? = nil, searchRecent: Bool = false) async throws -> BridgeStatus {
         guard let source = BridgeCatalog.find(record.sourceID), let destination = BridgeCatalog.find(record.destinationID), BridgeCatalog.destinations(for: source).contains(destination),
-              let minimum = BigUInt(record.minimumDestination), minimum > 0 else { throw WalletError.invalid(L("message.invalid_bridge_activity_metadata")) }
+              let amount = BigUInt(record.amount), amount > 0, amount.bitWidth <= 128,
+              let minimum = BigUInt(record.minimumDestination), minimum > 0, minimum.bitWidth <= 256 else { throw WalletError.invalid(L("message.invalid_bridge_activity_metadata")) }
         let from = try endpoint(source.networkID), to = try endpoint(destination.networkID)
         var record = record
-        record.destinationVerified = false
+        if let previous = record.verifiedSourceHash, previous.lowercased() != sourceHash.lowercased() {
+            record.guid = nil
+            record.destinationHash = nil
+        }
+        record.invalidateDelivery()
         guard let sourceReceipt = try await receipt(sourceHash, endpoint: from) else { return .init(record: record, label: L("message.source_confirmation_pending")) }
         let sender = source.bridgeProtocol == .allbridgeOFT ? source.contract : record.sender
         let topic = Self.event("OFTSent(bytes32,uint32,address,uint256,uint256)")
         let sent = try Self.eventLog(sourceReceipt, topic: topic, contract: record.sourceOFT, network: source.networkID)
         guard sent.topics.count == 3, sent.topics[2].lowercased() == (try BridgeEndpoint.word(sender, networkID: source.networkID)).lowercased(), sent.data.count == 96,
-              BigUInt(sent.data.prefix(32)) == BigUInt(destination.endpointID), BigUInt(sent.data[32..<64]) > 0, BigUInt(sent.data.suffix(32)) > 0 else { throw WalletError.invalid(L("message.the_source_oft_event_does_not_match_the_approved_route")) }
+              BigUInt(sent.data.prefix(32)) == BigUInt(destination.endpointID), BigUInt(sent.data[32..<64]) > 0, BigUInt(sent.data[32..<64]) <= amount, BigUInt(sent.data.suffix(32)) > 0 else { throw WalletError.invalid(L("message.the_source_oft_event_does_not_match_the_approved_route")) }
         let guid = sent.topics[1].lowercased()
+        guard BigUInt(try Data(strictHex: guid)) > 0 else { throw WalletError.invalid(L("message.invalid_bridge_event_topic")) }
         if let existing = record.guid, existing != guid { throw WalletError.invalid(L("message.the_bridge_guid_changed")) }; record.guid = guid
-        guard let hash = destinationHash ?? record.destinationHash, !hash.isEmpty else { return .init(record: record, label: L("message.source_confirmed_destination_receipt_unverified")) }
+        record.verifiedSourceHash = sourceHash
+        let candidate: String?
+        if searchRecent {
+            guard case .evm(let rpc) = to else { throw WalletError.invalid(L("message.unsupported_bridge_protocol")) }
+            candidate = try await recentDelivery(rpc: rpc, contract: record.destinationOFT, guid: guid)
+        } else {
+            candidate = destinationHash ?? record.destinationHash
+        }
+        guard let hash = candidate, !hash.isEmpty else {
+            return .init(record: record, label: searchRecent ? L("bridge.no_recent_delivery") : L("message.source_confirmed_destination_receipt_unverified"))
+        }
+        record.destinationHash = hash
         guard let destinationReceipt = try await receipt(hash, endpoint: to) else { return .init(record: record, label: L("message.destination_confirmation_pending")) }
         let received = try Self.eventLog(destinationReceipt, topic: Self.event("OFTReceived(bytes32,uint32,address,uint256)"), contract: record.destinationOFT, network: destination.networkID)
         guard received.topics.count == 3, received.topics[1].lowercased() == guid,
               received.topics[2].lowercased() == (try BridgeEndpoint.word(record.recipient, networkID: destination.networkID)).lowercased(), received.data.count == 64,
               BigUInt(received.data.prefix(32)) == BigUInt(source.endpointID), BigUInt(received.data.suffix(32)) >= minimum else { throw WalletError.invalid(L("message.destination_event_guid_recipient_or_amount_does_not_match")) }
-        record.destinationHash = hash; record.destinationVerified = true
+        record.receivedAmount = String(BigUInt(received.data.suffix(32)))
+        record.destinationVerified = true
         return .init(record: record, label: L("message.bridge_receipt_verified"))
     }
+    /// An explicit search discloses the GUID to the destination RPC. A log
+    /// supplies only a candidate hash. The canonical receipt is checked above.
+    private func recentDelivery(rpc: RPCClient, contract: String, guid: String) async throws -> String? {
+        try Task.checkCancellation()
+        try await rpc.verifyChain()
+        let head = try await rpc.call("eth_getBlockByNumber", params: [.string("latest"), .bool(false)])
+        guard let raw = head["number"]?.string else { throw WalletError.invalid(L("message.latest_block_height_missing")) }
+        let tip = try Ethereum.decodeQuantity(raw)
+        guard tip > 0, tip.bitWidth <= 64, Ethereum.validateAddress(contract) else {
+            throw WalletError.invalid(L("message.invalid_bridge_activity_metadata"))
+        }
+        let lower = tip > 1_999 ? tip - 1_999 : 0
+        let topic = Self.event("OFTReceived(bytes32,uint32,address,uint256)")
+        let result = try await rpc.call("eth_getLogs", params: [.object([
+            "address": .string(contract), "fromBlock": .string(Ethereum.quantity(lower)),
+            "toBlock": .string(Ethereum.quantity(tip)), "topics": .array([.string(topic), .string(guid)])
+        ])])
+        guard case .array(let logs) = result else { throw WalletError.invalid(L("message.bridge_receipt_is_missing_events")) }
+        if logs.isEmpty { return nil }
+        guard logs.count == 1, let log = logs.first, log["removed"] == .bool(false),
+              log["address"]?.string?.lowercased() == contract.lowercased(),
+              case .array(let topics) = log["topics"], topics.count == 3,
+              topics[0].string?.lowercased() == topic, topics[1].string?.lowercased() == guid,
+              let height = log["blockNumber"]?.string, (lower...tip).contains(try Ethereum.decodeQuantity(height)),
+              let hash = log["transactionHash"]?.string, hash.hasPrefix("0x"), (try? Data(strictHex: hash).count) == 32
+        else { throw WalletError.invalid(L("message.bridge_event_is_missing_duplicated_or_from_another_contract")) }
+        return hash
+    }
     private func receipt(_ hash: String, endpoint: BridgeEndpoint) async throws -> JSONValue? {
+        try Task.checkCancellation()
         guard (try? Data(strictHex: hash).count) == 32 else { throw WalletError.invalid(L("message.invalid_bridge_transaction_hash_length")) }
         switch endpoint {
         case .evm(let rpc):
@@ -43,8 +90,8 @@ extension BridgeClient {
             let latest = try await rpc.call("eth_getBlockByNumber", params: [.string("latest"), .bool(false)])
             guard let height = result["blockNumber"]?.string, let head = latest["number"]?.string else { throw WalletError.invalid(L("message.bridge_receipt_is_missing_a_block_height")) }
             let block = try Ethereum.decodeQuantity(height), tip = try Ethereum.decodeQuantity(head)
-            guard tip >= block else { throw WalletError.invalid(L("message.bridge_receipt_height_exceeds_the_node_s_latest_block")) }
-            if tip - block + 1 < (rpc.chain.id == 56 ? 15 : 12) { return nil }
+            guard block > 0, tip >= block else { throw WalletError.invalid(L("message.bridge_receipt_height_exceeds_the_node_s_latest_block")) }
+            if tip - block + 1 < BigUInt(rpc.confirmationThreshold) { return nil }
             let canonical = try await rpc.call("eth_getBlockByNumber", params: [.string(height), .bool(false)])
             guard let canonicalHash = canonical["hash"]?.string, (try? Data(strictHex: canonicalHash).count) == 32, canonical["number"] == .string(height), result["blockHash"]?.string?.lowercased() == canonicalHash.lowercased() else { throw WalletError.invalid(L("message.bridge_receipt_block_is_reorganized_or_invalid")) }
             return result
@@ -66,7 +113,10 @@ extension BridgeClient {
             guard let address = row["address"]?.string, case .array(let topics) = row["topics"], let first = topics.first?.string else { return false }
             return "0x" + address.lowercased().replacingOccurrences(of: "0x", with: "") == expected && "0x" + first.lowercased().replacingOccurrences(of: "0x", with: "") == topic
         }
-        guard matches.count == 1, case .array(let rawTopics) = matches[0]["topics"], let raw = matches[0]["data"]?.string else { throw WalletError.invalid(L("message.bridge_event_is_missing_duplicated_or_from_another_contract")) }
+        guard matches.count == 1, matches[0]["removed"] == nil || matches[0]["removed"] == .bool(false),
+              matches[0]["transactionHash"] == nil || matches[0]["transactionHash"] == receipt["transactionHash"],
+              matches[0]["blockHash"] == nil || matches[0]["blockHash"] == receipt["blockHash"],
+              case .array(let rawTopics) = matches[0]["topics"], let raw = matches[0]["data"]?.string else { throw WalletError.invalid(L("message.bridge_event_is_missing_duplicated_or_from_another_contract")) }
         let topics = try rawTopics.map { value -> String in guard let text = value.string, (try? Data(strictHex: text).count) == 32 else { throw WalletError.invalid(L("message.invalid_bridge_event_topic")) }; return "0x" + text.replacingOccurrences(of: "0x", with: "") }
         return (topics, try Data(strictHex: raw))
     }

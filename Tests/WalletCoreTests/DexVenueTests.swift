@@ -72,6 +72,21 @@ private struct VenueMock: PrivateRequesting {
 }
 
 struct DexVenueTests {
+    @Test func automaticFeeQuoteSharesChecksOnlyWithinOneQuote() async throws {
+        let venue = try #require(DexCatalog.find("pancake-v3-56"))
+        let chain = try #require(Chain.defaults.first { $0.id == 56 })
+        let queries = CountingReads(VenueMock(venue: venue))
+        let dex = DexClient(rpc: RPCClient(transport: queries, chain: chain, isolation: "test"))
+        let token = try Token(chainID: 56, contract: coinB, symbol: "OUT", decimals: 6)
+        for n in 1...2 {
+            _ = try await dex.quote(sender: testSender, input: nil, output: token, amount: "1", venueID: venue.id, fee: 0)
+            let calls = await queries.calls
+            #expect(calls["eth_chainId"] == n)
+            #expect(calls["eth_getCode"] == 3 * n)
+            #expect(calls["eth_call"] == 7 * n)
+        }
+    }
+
     @Test func requoteUsesRemainingPermit2LifetimeWithoutAnApprovalLoop() async throws {
         let venue = DexCatalog.find("uniswap-v4-1")!, chain = Chain.defaults.first { $0.id == 1 }!
         let input = try Token(chainID: 1, contract: coinA, symbol: "IN", decimals: 6), output = try Token(chainID: 1, contract: coinB, symbol: "OUT", decimals: 6)
@@ -210,6 +225,9 @@ struct DexVenueTests {
     @Test func feeSelectionComparesSuccessfulQuotesAndRejectsAnEmptySet() async throws {
         let venue = DexCatalog.find("pancake-v3-56")!, chain = Chain.defaults.first { $0.id == 56 }!
         let client = EVMVenueClient(rpc: RPCClient(transport: VenueMock(venue: venue), chain: chain, isolation: "test"))
+        await #expect(throws: WalletError.rateLimited(45)) {
+            _ = try await client.bestFee([100, 500]) { _ in throw WalletError.rateLimited(45) }
+        }
         let best = try await client.bestFee([100, 500, 2500, 10000]) { fee in
             if fee == 100 { throw WalletError.invalid("No pool") }
             return fee == 2500 ? 200 : (fee == 10000 ? 0 : 100)

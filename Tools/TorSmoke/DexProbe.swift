@@ -29,20 +29,22 @@ enum DexProbe {
                 let client = TronContractClient(transport: TronProbeTransport(base: TorTransport(gate: gate), directory: diagnostics), chain: chain, isolation: UUID().uuidString)
                 // Fixed public fixtures only; no private vault or signer.
                 let token = try Token(chainID: chain.id, contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", symbol: "USDT", decimals: 6)
-                for mode in TronDexMode.allCases {
+                for (mode, local) in [(TronDexMode.v2, false), (.smart, true), (.smart, false)] {
+                    let label = local ? "SUN Universal Router via on-chain V2" : mode.name
+                    let probeID = local ? "tron-local-v2" : "tron-" + mode.rawValue
                     var stage = "quote"
                     do {
                         // Caller and reviewed recipient must coincide. The public
                         // WTRX contract works for SUN; V2 additionally rejects pool
                         // tokens as receivers, so use its published deployer there.
                         let caller = mode == .smart ? TronDexClient.wrapped : "TU3rMHyWHzeEJBReWLzHko728hbz6MtfNg"
-                        let quote = try await TronDexClient(client: client).quote(sender: caller, input: nil, output: token, amount: "1", mode: mode)
+                        let quote = try await TronDexClient(client: client).quote(sender: caller, input: nil, output: token, amount: "1", mode: mode, localV2Path: local)
                         guard quote.minimumOut > 0 else { throw WalletError.invalid("TRON quote") }
                         stage = "swap simulation"
                         _ = try await client.read(quote.invocation, sender: caller)
-                        rows.append(Row(id: "tron-" + mode.rawValue, venue: mode.name, chainID: chain.id, status: "PASS", message: "quote and full simulation over Tor with the same public caller and recipient; no signing/broadcast"))
-                        TorSmoke.output("PASS: TRON / " + mode.name + " quote and full simulation over Tor")
-                    } catch { rows.append(Row(id: "tron-" + mode.rawValue, venue: mode.name, chainID: chain.id, status: "UNAVAILABLE", message: stage + " · " + error.localizedDescription)); TorSmoke.output("UNAVAILABLE: TRON / " + mode.name + " · " + stage + " · " + error.localizedDescription) }
+                        rows.append(Row(id: probeID, venue: label, chainID: chain.id, status: "PASS", message: "quote and full simulation over Tor with the same public caller and recipient; no signing/broadcast"))
+                        TorSmoke.output("PASS: TRON / " + label + " quote and full simulation over Tor")
+                    } catch { rows.append(Row(id: probeID, venue: label, chainID: chain.id, status: "UNAVAILABLE", message: stage + " · " + error.localizedDescription)); TorSmoke.output("UNAVAILABLE: TRON / " + label + " · " + stage + " · " + error.localizedDescription) }
                 }
             } catch { TorSmoke.output("UNAVAILABLE: TRON · " + error.localizedDescription) }
         }
@@ -64,7 +66,8 @@ enum DexProbe {
             let args = CommandLine.arguments
             if let i = args.firstIndex(of: "--evm-rpc"), i + 1 < args.count { chain.rpcURL = args[i + 1] }
             let rpc = RPCClient(transport: TorTransport(gate: gate), chain: chain, isolation: UUID().uuidString), dex = DexClient(rpc: rpc)
-            try await dex.verifyVenue(venue.id)
+            // quote() already checks the pinned deployment. Mirror the app's
+            // single logical quote instead of running two deployment checks.
             if let pair = try pair(venue) {
                 stage = "quote"
                 let quote = try await dex.quote(sender: sender, input: pair.input, output: pair.output, amount: pair.amount, venueID: venue.id, fee: pair.fee, poolID: venue.id == "balancer-v3-1" ? "0xbda917a67c7d9ae67da92c4ea87e10e5d6c11b54" : nil)
@@ -76,6 +79,7 @@ enum DexProbe {
                 }
                 return Row(id: venue.id, venue: venue.name, chainID: venue.chainID, status: "QUOTE", message: "fixed deployment and onchain quote; swap simulation not exercised")
             }
+            try await dex.verifyVenue(venue.id)
             return Row(id: venue.id, venue: venue.name, chainID: venue.chainID, status: "DEPLOYMENT", message: "deployment verified; pool-specific quote not exercised")
         } catch { return Row(id: venue.id, venue: venue.name, chainID: venue.chainID, status: "UNAVAILABLE", message: stage + " · " + error.localizedDescription) }
     }

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "appVersion": "0.10.2",
-  "reviewedDate": "2026-11-04",
+  "appVersion": "0.10.9-dev",
+  "reviewedDate": "2026-12-12",
   "renderer": "Sources/VeilWallet/PreviewRenderer.swift (DEBUG only)",
   "data": "Offline in-memory public BIP39 standard vector; synthetic transaction hashes and illustrative balances/prices; no personal wallet or private notes",
   "review": "Visual inspection, PNG chunk/CRC validation and local OCR checks; no real vault access, network calls, signing or broadcast",
@@ -9,14 +9,14 @@
   "images": [
     {
       "file": "hero.svg",
-      "sha256": "b8ac8021ed08e2f5c8a7e0ff0c1d02603ba9ae3137f914e89e6756306d5be28e",
+      "sha256": "79b8764da369a404683970c47319d1b11691f6db1ff7b635a92bd7c3b46dd1bb",
       "width": 1600,
       "height": 460,
       "source": "Original vector artwork; shield geometry from Scripts/make-icon.swift"
     },
     {
       "file": "overview.png",
-      "sha256": "04e66694451920d5cba76a41b1ebfb692160be88d59dd99d829da4cfa74a5b6d",
+      "sha256": "e6f6f028610f99f2bd3be8b423215212ffe65d6069f1dcacdcaf2c7d7e8c6316",
       "width": 2560,
       "height": 2000,
       "source": "readme-overview.png",
@@ -27,11 +27,11 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.1"
+      "captureVersion": "0.10.9-dev"
     },
     {
       "file": "swap.png",
-      "sha256": "dcf90d18853605f0b48831b2815136779638cb85236084ca1b654eae737c960a",
+      "sha256": "202369c2c70e2a10cf7b87d6f8a8e5dcb97819295d3405a90450e6aa4e2f922d",
       "width": 1300,
       "height": 1520,
       "source": "dex-preview.png",
@@ -42,11 +42,11 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.1"
+      "captureVersion": "0.10.9-dev"
     },
     {
       "file": "networks.png",
-      "sha256": "68fe453e96e43cd7ddfd108f96251121010ec7f7f258913758dc823b7d6ab25f",
+      "sha256": "72ccbbab413eee110ca4fc9c47aad1a211c5219e55382fbc9c67e65f2cf087c8",
       "width": 880,
       "height": 1120,
       "source": "network-search-preview.png",
@@ -57,11 +57,11 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.1"
+      "captureVersion": "0.10.9-dev"
     },
     {
       "file": "transactions.png",
-      "sha256": "4e8dd45163b28aec90c5378ec68a92717d7328e48e5f5c9045c8c866dfcdc68b",
+      "sha256": "b3eb6ccab4339348939156e7e62c4ef8516f5e6ab96228ae50c79ae79fa7272f",
       "width": 2480,
       "height": 1800,
       "source": "transactions-preview.png",
@@ -72,7 +72,37 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.1"
+      "captureVersion": "0.10.9-dev"
+    },
+    {
+      "file": "bridge.png",
+      "source": "bridge-preview.png",
+      "sha256": "f45da75bbc76548d7792dc32b68a691c1b7d9c800d9a4acc6076486e965249e7",
+      "width": 1300,
+      "height": 1560,
+      "pngChunks": [
+        "IHDR",
+        "sRGB",
+        "IDAT",
+        "IEND"
+      ],
+      "metadata": "sRGB image pixels only; no EXIF or text chunks",
+      "captureVersion": "0.10.9-dev"
+    },
+    {
+      "file": "contract.png",
+      "source": "contract-preview.png",
+      "sha256": "8f2d07aa3e2ba1c130c713d1dcbb04dcfcf42a882d261fd6cea27f390a7ad79d",
+      "width": 1440,
+      "height": 1800,
+      "pngChunks": [
+        "IHDR",
+        "sRGB",
+        "IDAT",
+        "IEND"
+      ],
+      "metadata": "sRGB image pixels only; no EXIF or text chunks",
+      "captureVersion": "0.10.9-dev"
     }
   ]
 }

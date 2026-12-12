@@ -15,6 +15,97 @@ public struct ContractInvocation: Codable, Equatable, Sendable {
     }
 }
 
+extension ContractABI {
+    /// Transform address leaves without changing tuple/array positions or any
+    /// numeric value. TRON forms use Base58Check; TVM calldata still uses 20 bytes.
+    public static func mapAddresses(types: [String], arguments: [String], transform: (String) throws -> String) throws -> [String] {
+        guard types.count <= 32, types.count == arguments.count, arguments.allSatisfy({ $0.utf8.count <= 64_000 }) else { throw WalletError.invalid(L("contract.abi_invalid_values")) }
+        return try zip(types, arguments).map { try mapAddresses(kind: Kind.parse($0.0), value: $0.1, transform: transform) }
+    }
+    private static func mapAddresses(kind: Kind, value: String, transform: (String) throws -> String) throws -> String {
+        switch kind {
+        case .primitive(let type): return type == "address" ? try transform(value) : value
+        case .array(let element):
+            let values = try container(value); return try json(values.map { try mapAddresses(kind: element, value: $0, transform: transform) })
+        case .fixedArray(let element, let count):
+            let values = try container(value); guard values.count == count else { throw WalletError.invalid(L("contract.abi_invalid_values")) }
+            return try json(values.map { try mapAddresses(kind: element, value: $0, transform: transform) })
+        case .tuple(let types):
+            let values = try container(value); guard values.count == types.count else { throw WalletError.invalid(L("contract.abi_invalid_values")) }
+            return try json(zip(types, values).map { try mapAddresses(kind: $0.0, value: $0.1, transform: transform) })
+        }
+    }
+    private static func container(_ value: String) throws -> [String] {
+        guard value.utf8.count <= 64_000, let data = value.data(using: .utf8), let values = try? JSONDecoder().decode([String].self, from: data), values.count <= 64 else { throw WalletError.invalid(L("contract.abi_invalid_values")) }
+        return values
+    }
+    /// Decode bounded canonical ABI data. Re-encoding verifies offsets, padding,
+    /// integer widths/sign extension and the absence of overlapping/trailing data.
+    public static func decode(types: [String], data: Data) throws -> [String] {
+        guard types.count <= 32, data.count <= 128_000 else { throw WalletError.invalid(L("contract.abi_invalid_result")) }
+        let normalized = Data(data)
+        var budget = DecodeBudget()
+        let values = try decodeSequence(types.map { try Kind.parse($0) }, data: normalized, base: 0, budget: &budget)
+        guard try parameters(types: types, arguments: values) == normalized else { throw WalletError.invalid(L("contract.abi_invalid_result")) }
+        return values
+    }
+    private struct DecodeBudget { var nodes = 4096; var textBytes = 1024 * 1024 }
+    private static func decodeSequence(_ types: [Kind], data: Data, base: Int, budget: inout DecodeBudget) throws -> [String] {
+        let headSize = types.reduce(0) { $0 + ($1.dynamic ? 32 : $1.headSize) }
+        guard base >= 0, base <= data.count, headSize <= data.count - base else { throw WalletError.invalid(L("contract.abi_invalid_result")) }
+        var cursor = base, result: [String] = []
+        for type in types {
+            let start: Int
+            if type.dynamic {
+                let relative = try offset(data, cursor)
+                guard relative % 32 == 0, relative >= headSize, relative <= data.count - base else { throw WalletError.invalid(L("contract.abi_invalid_result")) }
+                start = base + relative
+            } else { start = cursor }
+            result.append(try decode(kind: type, data: data, start: start, budget: &budget))
+            cursor += type.dynamic ? 32 : type.headSize
+        }
+        return result
+    }
+    private static func bytes(_ data: Data, _ start: Int, _ count: Int) throws -> Data {
+        guard start >= 0, start <= data.count, count >= 0, count <= data.count - start else { throw WalletError.invalid(L("contract.abi_invalid_result")) }
+        return Data(data[start..<(start + count)])
+    }
+    private static func offset(_ data: Data, _ start: Int) throws -> Int {
+        guard let result = Int(exactly: BigUInt(try bytes(data, start, 32))) else { throw WalletError.invalid(L("contract.abi_invalid_result")) }; return result
+    }
+    private static func decode(kind: Kind, data: Data, start: Int, budget: inout DecodeBudget) throws -> String {
+        // Aliased dynamic offsets can otherwise expand a tiny malicious response
+        // exponentially before the final canonical re-encoding check runs.
+        guard budget.nodes > 0 else { throw WalletError.invalid(L("contract.abi_invalid_result")) }; budget.nodes -= 1
+        let value = try decodeValue(kind: kind, data: data, start: start, budget: &budget)
+        guard value.utf8.count <= budget.textBytes else { throw WalletError.invalid(L("contract.abi_invalid_result")) }; budget.textBytes -= value.utf8.count
+        return value
+    }
+    private static func decodeValue(kind: Kind, data: Data, start: Int, budget: inout DecodeBudget) throws -> String {
+        switch kind {
+        case .array(let element):
+            let count = try offset(data, start); guard count <= 64, start <= data.count - 32 else { throw WalletError.invalid(L("contract.abi_invalid_result")) }
+            return try json(decodeSequence(Array(repeating: element, count: count), data: data, base: start + 32, budget: &budget))
+        case .fixedArray(let element, let count): return try json(decodeSequence(Array(repeating: element, count: count), data: data, base: start, budget: &budget))
+        case .tuple(let types): return try json(decodeSequence(types, data: data, base: start, budget: &budget))
+        case .primitive(let type):
+            let word = try bytes(data, start, 32), number = BigUInt(word)
+            if type == "address" { return Ethereum.checksumAddress("0x" + word.suffix(20).hexString) }
+            if type == "bool" { guard number <= 1 else { throw WalletError.invalid(L("contract.abi_invalid_result")) }; return number == 1 ? "true" : "false" }
+            if type.hasPrefix("uint") { return String(number) }
+            if type.hasPrefix("int") { return number >= BigUInt(1) << 255 ? "-" + String((BigUInt(1) << 256) - number) : String(number) }
+            if type == "bytes" || type == "string" {
+                let count = try offset(data, start); guard count <= 64_000, start <= data.count - 32 else { throw WalletError.invalid(L("contract.abi_invalid_result")) }
+                let raw = try bytes(data, start + 32, count)
+                if type == "bytes" { return "0x" + raw.hexString }
+                guard let value = String(data: raw, encoding: .utf8) else { throw WalletError.invalid(L("contract.abi_invalid_result")) }; return value
+            }
+            guard let count = Int(type.dropFirst(5)) else { throw WalletError.invalid(L("contract.abi_invalid_result")) }
+            return "0x" + word.prefix(count).hexString
+        }
+    }
+}
+
 public enum ContractABI {
     private indirect enum Kind {
         case primitive(String), tuple([Kind]), array(Kind), fixedArray(Kind, Int)

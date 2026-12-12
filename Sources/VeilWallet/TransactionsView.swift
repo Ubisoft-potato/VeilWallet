@@ -9,6 +9,10 @@ private struct TransactionGroup: Identifiable {
     var winner: Activity? { attempts.first { [.confirmed, .cancelled, .failed].contains($0.phase) } }
     var current: Activity { winner ?? attempts.last(where: { $0.phase != .discarded }) ?? root }
     var pending: Bool { winner == nil && attempts.contains { $0.isUnresolved } }
+    var awaitingDelivery: Bool {
+        guard let bridge = root.bridge, winner?.phase == .confirmed, winner?.transaction?.action != .cancel else { return false }
+        return !bridge.delivered(for: root.effectiveHash)
+    }
 }
 struct ActivityView: View {
     @EnvironmentObject private var model: AppModel
@@ -20,19 +24,23 @@ struct ActivityView: View {
     private var groups: [TransactionGroup] {
         Dictionary(grouping: model.activities) { $0.transaction?.groupID ?? $0.id }.map { TransactionGroup(id: $0.key, attempts: $0.value.sorted { $0.date < $1.date }) }
             .filter { group in
-                (filter == 2 || (filter == 0 ? group.pending : !group.pending)) && (search.isEmpty || group.attempts.contains { [$0.hash, $0.to, $0.amount, $0.symbol, $0.operation ?? "", $0.transaction?.sequence ?? ""].joined(separator: " ").localizedCaseInsensitiveContains(search) })
+                (filter == 2 || (filter == 0 ? (group.pending || group.awaitingDelivery) : !(group.pending || group.awaitingDelivery))) && (search.isEmpty || group.attempts.contains { [$0.hash, $0.to, $0.amount, $0.symbol, $0.operation ?? "", $0.transaction?.sequence ?? "", $0.bridge?.recipient ?? "", $0.bridge?.guid ?? "", $0.bridge?.destinationHash ?? ""].joined(separator: " ").localizedCaseInsensitiveContains(search) })
             }.sorted { $0.root.date > $1.root.date }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SectionTitle(eyebrow: L("section.transactions.eyebrow"), title: L("navigation.transactions"), subtitle: L("message.signed_transactions_and_queues_are_encrypted_locally_chain_queries_and"))
             HStack {
-                Picker(L("message.scope"), selection: $filter) { Text(L("message.pending")).tag(0); Text(L("message.history")).tag(1); Text(L("message.all")).tag(2) }.pickerStyle(.segmented).frame(width: 260)
-                TextField(L("message.search_hashes_recipients_amounts_or_nonces"), text: $search).textFieldStyle(.roundedBorder)
+                WalletSegments(title: L("message.scope"), selection: $filter, options: [
+                    (0, L("message.pending")),
+                    (1, L("message.history")),
+                    (2, L("message.all"))
+                ]).frame(width: 260)
+                ListSearch(prompt: L("message.search_hashes_recipients_amounts_or_nonces"), text: $search)
                 Button(L("message.refresh_current_network")) { Task { await model.refreshTransactionQueue() } }.disabled(!model.ready)
             }
             HStack {
-                Toggle(L("message.refresh_through_tor_every_30_seconds_while_viewing_this_page"), isOn: $polling).toggleStyle(.checkbox)
+                Toggle(L("message.refresh_through_tor_every_30_seconds_while_viewing_this_page"), isOn: $polling)
                 Spacer()
                 if model.chain.isEVM { Button(L("message.check_nonce_queue")) { inspectNonce() }.disabled(!model.ready || model.address == nil) }
             }.font(.system(size: 11))
@@ -44,14 +52,14 @@ struct ActivityView: View {
             }
             if groups.isEmpty { Panel { ContentUnavailableView(L("message.no_transactions_match_this_filter"), systemImage: "tray", description: Text(L("message.locally_initiated_transactions_replacements_and_broadcast_attempts_appear_here_there"))) } }
             ForEach(groups) { group in TransactionGroupView(group: group) }
-            Text(L("message.each_refresh_checks_at_most_the_50_latest_records_for")).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(L("transaction.refresh_scope")).font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .task(id: "\(polling)-\(model.chainID)-\(model.walletID?.uuidString ?? "")") {
             guard polling else { return }
             while !Task.isCancelled, model.unlocked {
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
                 guard !Task.isCancelled, model.route == .activity else { return }
-                if model.ready { await model.refreshTransactionQueue() }
+                if model.ready { await model.refreshTransactionQueue(pendingOnly: true) }
             }
         }
         .sheet(isPresented: Binding(get: { repair != nil }, set: { if !$0 { repair = nil } })) { if let repair { EVMReviewView(preview: repair).environmentObject(model) } }
@@ -83,7 +91,7 @@ private struct TransactionGroupView: View {
     @ViewState private var detailsExpanded = false
     private var current: Activity { group.current }
     private var statusIcon: String {
-        if group.pending { return "clock" }
+        if group.pending || group.awaitingDelivery { return "clock" }
         if current.phase == .confirmed || current.status == WalletLocalization.legacy("receipt.confirmed") { return "checkmark.circle" }
         return current.phase == .failed || current.phase == .conflicted ? "exclamationmark.triangle" : "xmark.circle"
     }
@@ -93,7 +101,14 @@ private struct TransactionGroupView: View {
                 HStack {
                     Image(systemName: statusIcon).foregroundStyle(Color.veilAccent)
                     Text(group.root.operation.map(LS) ?? L("message.send_0_1", group.root.amount, group.root.symbol)).font(.system(size: 16, weight: .medium))
-                    Spacer(); Pill(text: current.statusLabel, color: current.phase == .confirmed ? .veilGreen : .orange)
+                    Spacer()
+                    if group.awaitingDelivery {
+                        Pill(text: L("message.source_confirmed_destination_receipt_unverified"), color: .orange)
+                    } else if ![.cancelled, .failed, .discarded, .expired].contains(current.phase), group.root.bridge?.delivered(for: group.root.effectiveHash) == true {
+                        Pill(text: L("message.bridge_receipt_verified"), color: .veilGreen)
+                    } else {
+                        Pill(text: current.statusLabel, color: current.phase == .confirmed ? .veilGreen : .orange)
+                    }
                 }
                 ReviewDetail(L("message.original_payment_recipient"), group.root.to)
                 if let record = current.transaction {
@@ -136,7 +151,7 @@ private struct TransactionGroupView: View {
                     }
                     if current.privacyNoteID != nil { PrivacyRetryView(activity: current) }
                 }
-                if let bridge = group.root.bridge, group.winner?.transaction?.action != .cancel {
+                if let bridge = group.root.bridge, group.winner?.transaction?.action != .cancel, ![.failed, .discarded, .expired].contains(current.phase) {
                     BridgeActivityView(activity: group.root).id(bridge.sourceID + group.root.effectiveHash)
                 }
                 if group.root.privacyNoteID != nil, group.winner != nil { Button(L("message.reconcile_note_records_with_confirmed_results")) { dialog = .privacy }.disabled(!model.ready || busy) }
@@ -161,7 +176,7 @@ private struct TransactionGroupView: View {
             }
             if [.bitcoin, .litecoin].contains(model.chain.family), record.broadcastAttempts > 0 {
                 ActionFlow {
-                    TextField(L("message.integer_base_units_vbyte"), text: $rate).textFieldStyle(.roundedBorder).frame(width: 180)
+                    WalletInput(L("message.integer_base_units_vbyte"), text: $rate).frame(width: 180)
                     Button(L("message.read_node_fee_rate")) { run { rate = String(try await model.nativeClient().suggestedUTXOFeeRate()) } }.disabled(!model.ready || busy)
                     Button(L("message.rbf_speed_up")) { utxo(record.action == .cancel ? .cancel : .speedUp) }.disabled(rate.isEmpty || !model.ready || busy)
                     Button(L("message.rbf_cancellation")) { utxo(.cancel) }.disabled(rate.isEmpty || !model.ready || busy)
@@ -213,7 +228,7 @@ private struct TransactionActionView: View {
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if result == nil {
                     Toggle(L("message.i_verified_the_original_status_and_understand_this_action"), isOn: $acknowledged)
-                    if mode != .rebuild { SecureField(L("message.vault_password"), text: $password).textFieldStyle(.roundedBorder) }
+                    if mode != .rebuild { WalletSecureInput(L("message.vault_password"), text: $password) }
                     ErrorText(text: error)
                     Button(busy ? L("message.processing") : L("message.confirm") + title) { perform() }.buttonStyle(PrimaryButton()).disabled(busy || !acknowledged || !model.ready || (mode != .rebuild && password.isEmpty))
                 } else { Text(result ?? "").foregroundStyle(Color.veilGreen); Button(L("message.done")) { dismiss() } }
@@ -258,12 +273,12 @@ struct UTXOReviewView: View {
                     if let hash { ReviewDetail(L("message.local_hash_eb65ca9b"), hash); Text(model.transactionStatus(hash: hash)).foregroundStyle(Color.veilGreen) }
                     else {
                         Toggle(L("message.i_reviewed_the_fee_and_understand_that_the_original_may"), isOn: $acknowledged)
-                        SecureField(L("message.vault_password"), text: $password).textFieldStyle(.roundedBorder)
+                        WalletSecureInput(L("message.vault_password"), text: $password)
                         ErrorText(text: error)
                         Button(L("message.sign_and_broadcast")) { busy = true; Task { defer { busy = false; password = "" }; do { hash = try await model.sendUTXOManagement(preview, password: password) } catch { self.error = error.localizedDescription } } }.buttonStyle(PrimaryButton()).disabled(busy || !acknowledged || password.isEmpty || !model.ready || preview.isExpired)
                     }
                 }
-            }.frame(height: 510)
+            }.frame(height: TradeLayout.height(reserving: 240))
         }.onDisappear { password = "" }
     }
 }

@@ -11,6 +11,7 @@ An imported EVM mnemonic/32-byte key uses the same address/key on networks shari
 - Local EIP-1559 or Legacy EIP-155 signing; recheck chain ID, balance, nonce and expiry, with password verification per signature.
 - Tor-only requests/remote DNS, no direct fallback; configurable asset scans/prices are described in [ASSETS.md](ASSETS.md).
 - Hash/archive persistence before broadcast, receipt checking and manual same-payload rebroadcast; no automatic retry.
+- [ABI-driven contract calls](CONTRACTS.md) with common token presets, local ABI import, Tor-routed Sourcify lookup with verified Blockscout fallback on configured networks, bounded retry/session caching, function selection, typed parameters and decoded results. TRON uses the same form with its own node ABI lookup and signing flow.
 
 Unavailable/rate-limited/API-key-only nodes fail explicitly, never as zero balance. Users may replace HTTPS RPC endpoints in Settings; addresses are not automatically spread across providers. Only known old default strings migrate, preserving custom endpoints.
 

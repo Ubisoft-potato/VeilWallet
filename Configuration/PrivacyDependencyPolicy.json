@@ -26,7 +26,7 @@
     "sourceGuards": {
       "Tools/PrivacyProof/main.cjs": "50555f0295641679f9909575697307b04368b20fcf020f2d166b641baa3c8335",
       "Tools/PrivacyProof/snarkjs-prover-entry.cjs": "3fbfafd908f00a8fd4c936110e4e707168c9d9aac4194a11772fbbacc95be444",
-      "Sources/WalletCore/Networking/PrivacyPoolClient.swift": "83ce538e56a3b1b6cebba517ef99b5feb07e1675082018d254f7d5cff4226cad"
+      "Sources/WalletCore/Networking/PrivacyPoolClient.swift": "1fd2e927c0f49bbee6558ef71398cec7de07d9e11bfdc18574f889b0b64d2c75"
     }
   }
 }

@@ -45,21 +45,33 @@ veil_response veil_request(const char *url, const uint8_t *body, size_t body_len
                           uint16_t port, const char *isolation, const char *ca_path, veil_cancel_token *token) {
     return veil_request_typed(url, body, body_length, port, isolation, ca_path, token, 0);
 }
-veil_response veil_request_typed(const char *url, const uint8_t *body, size_t body_length,
+struct veil_read_handle { CURL *curl; };
+veil_read_handle *veil_read_create(void) { return calloc(1, sizeof(veil_read_handle)); }
+void veil_read_destroy(veil_read_handle *handle) {
+    if (handle && handle->curl) curl_easy_cleanup(handle->curl);
+    free(handle);
+}
+
+static veil_response transfer(veil_read_handle *handle, const char *url, const uint8_t *body, size_t body_length,
                           uint16_t port, const char *isolation, const char *ca_path, veil_cancel_token *token, int media_type) {
     veil_response response = {0};
     pthread_once(&once, initialize);
     if (!initialized || !ca_path || !*ca_path) { response.code = CURLE_NOT_BUILT_IN; return response; }
-    CURL *curl = curl_easy_init();
+    if (token && atomic_load(&token->cancelled)) { response.code = CURLE_ABORTED_BY_CALLBACK; return response; }
+    if (media_type < 0 || media_type > 2) { response.code = CURLE_BAD_FUNCTION_ARGUMENT; return response; }
+    CURL *curl = handle && handle->curl ? handle->curl : curl_easy_init();
     if (!curl) { response.code = CURLE_FAILED_INIT; return response; }
+    if (handle) handle->curl = NULL;
     char proxy[64];
     snprintf(proxy, sizeof(proxy), "socks5h://127.0.0.1:%u", port);
     struct curl_slist *headers = NULL;
-    if (media_type < 0 || media_type > 2) { response.code = CURLE_BAD_FUNCTION_ARGUMENT; curl_easy_cleanup(curl); return response; }
     const char *types[] = {"Content-Type: application/json", "Content-Type: text/plain", "Content-Type: application/x.aptos.signed_transaction+bcs"};
-    headers = curl_slist_append(headers, types[media_type]);
-    headers = curl_slist_append(headers, "Accept: application/json");
-    headers = curl_slist_append(headers, "Expect:");
+    const char *fields[] = {types[media_type], "Accept: application/json", "Expect:"};
+    for (size_t i = 0; i < 3; i++) {
+        struct curl_slist *next = curl_slist_append(headers, fields[i]);
+        if (!next) { response.code = CURLE_OUT_OF_MEMORY; goto cleanup; }
+        headers = next;
+    }
     #define SETOPT(option, value) do { CURLcode result = curl_easy_setopt(curl, option, value); if (result != CURLE_OK) { response.code = (int)result; goto cleanup; } } while (0)
     SETOPT( CURLOPT_URL, url);
     SETOPT( CURLOPT_PROXY, proxy);
@@ -96,10 +108,33 @@ veil_response veil_request_typed(const char *url, const uint8_t *body, size_t bo
     }
     response.code = (int)curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
+    curl_off_t delay = 0;
+    if (curl_easy_getinfo(curl, CURLINFO_RETRY_AFTER, &delay) == CURLE_OK && delay > 0)
+        response.retry_after = delay;
 cleanup:
+    if (handle && !response.code && response.status >= 200 && response.status < 300) {
+        long connects = -1;
+        if (curl_easy_getinfo(curl, CURLINFO_NUM_CONNECTS, &connects) == CURLE_OK && connects == 0)
+            response.reused_connection = 1;
+        // Release request-specific options (including borrowed body and callbacks)
+        // before Swift releases the buffers. Reinstall all proxy/TLS options each time.
+        curl_easy_reset(curl);
+        handle->curl = curl;
+    } else {
+        curl_easy_cleanup(curl);
+    }
     curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
     return response;
+}
+
+veil_response veil_request_typed(const char *url, const uint8_t *body, size_t body_length,
+                          uint16_t port, const char *isolation, const char *ca_path, veil_cancel_token *token, int media_type) {
+    return transfer(NULL, url, body, body_length, port, isolation, ca_path, token, media_type);
+}
+
+veil_response veil_read_json(veil_read_handle *handle, const char *url, const uint8_t *body, size_t body_length,
+                          uint16_t port, const char *isolation, const char *ca_path, veil_cancel_token *token) {
+    return transfer(handle, url, body, body_length, port, isolation, ca_path, token, 0);
 }
 void veil_response_free(veil_response response) { free(response.bytes); }
 veil_response veil_monero_local(uint16_t port, const char *password, const uint8_t *body, size_t body_length, veil_cancel_token *token) {

@@ -3,7 +3,7 @@
     "id": 1,
     "name": "Ethereum",
     "symbol": "ETH",
-    "rpcURL": "https://eth.drpc.org",
+    "rpcURL": "https://ethereum-rpc.publicnode.com",
     "isTestnet": false
   },
   {

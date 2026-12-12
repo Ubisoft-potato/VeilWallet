@@ -11,7 +11,7 @@ struct MoneroStatusView: View {
                 Text(L("message.bip39_accounts_use_ledger_derivation_and_are_not_interchangeable_with"))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 HStack {
-                    TextField(L("message.restore_height_0_scans_from_genesis"), text: $height).textFieldStyle(.roundedBorder).frame(width: 220)
+                    WalletInput(L("message.restore_height_0_scans_from_genesis"), text: $height).frame(width: 220)
                     Button(L("message.save_restore_height")) {
                         guard let value = UInt64(height), let walletID = model.walletID else { model.error = L("message.restore_height_must_be_a_nonnegative_integer"); return }
                         model.local.moneroRestoreHeights = model.local.moneroRestoreHeights ?? [:]; model.local.moneroRestoreHeights?[walletID.uuidString] = value
@@ -43,8 +43,8 @@ struct MoneroSendView: View {
         SheetFrame(title: L("message.send_xmr"), subtitle: L("message.the_official_local_runtime_builds_and_signs_broadcasting_through_tor")) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    FieldLabel(title: L("message.monero_mainnet_receiving_address")) { TextField(L("message.standard_subaddress_integrated_address"), text: $recipient).disabled(proposal != nil || busy) }
-                    FieldLabel(title: L("message.xmr_amount")) { TextField("0.00", text: $amount).disabled(proposal != nil || busy) }
+                    FieldLabel(title: L("message.monero_mainnet_receiving_address")) { WalletInput(L("message.standard_subaddress_integrated_address"), text: $recipient).disabled(proposal != nil || busy) }
+                    FieldLabel(title: L("message.xmr_amount")) { WalletInput("0.00", text: $amount).disabled(proposal != nil || busy) }
                     Text(L("message.building_an_xmr_preview_creates_a_signature_locally_without_broadcasting"))
                         .font(.system(size: 11)).foregroundStyle(.orange)
                     if let proposal {
@@ -60,13 +60,13 @@ struct MoneroSendView: View {
                     }
                     if let hash { Text(L("message.submitted") + hash).font(.system(size: 11, design: .monospaced)).textSelection(.enabled) }
                     else {
-                        FieldLabel(title: proposal == nil ? L("message.vault_password_build_local_signed_preview") : L("message.verify_vault_password_again_approve_broadcast")) { SecureField(L("message.enter_password"), text: $password) }
+                        FieldLabel(title: proposal == nil ? L("message.vault_password_build_local_signed_preview") : L("message.verify_vault_password_again_approve_broadcast")) { WalletSecureInput(L("message.enter_password"), text: $password) }
                         ErrorText(text: error)
                         Button(proposal == nil ? L("message.build_signed_preview_do_not_broadcast") : L("message.approve_broadcasting_this_transaction")) { execute() }
                             .buttonStyle(PrimaryButton()).disabled(busy || password.isEmpty || !model.ready || (proposal?.isExpired ?? false))
                     }
                 }
-            }.frame(height: proposal == nil ? 360 : 560)
+            }.frame(height: proposal == nil ? 360 : TradeLayout.height(reserving: 250))
         }.onDisappear { password = ""; proposal = nil }
     }
     private func execute() {

@@ -34,7 +34,7 @@ public struct DexQuote: Codable, Sendable {
     init(chainID: UInt64, input: Token?, output: Token?, amountIn: BigUInt, amountOut: BigUInt, minimumOut: BigUInt, slippageBPS: UInt32, path: [String], deadline: BigUInt, quotedAt: Date, invocation: ContractInvocation, venueID: String? = nil, fee: UInt32 = 3000, stable: Bool = false, poolID: String? = nil) {
         self.chainID = chainID; self.input = input; self.output = output; self.amountIn = amountIn; self.amountOut = amountOut; self.minimumOut = minimumOut; self.slippageBPS = slippageBPS; self.path = path; self.deadline = deadline; self.quotedAt = quotedAt; self.invocation = invocation; self.venueID = venueID; self.fee = fee; self.stable = stable; self.poolID = poolID
     }
-    public var isExpired: Bool { Date().timeIntervalSince(quotedAt) > 90 }
+    public var isExpired: Bool { !(0...90).contains(Date().timeIntervalSince(quotedAt)) }
 }
 public struct DexClient: Sendable {
     public let rpc: RPCClient
@@ -56,24 +56,25 @@ public struct DexClient: Sendable {
         137: ("0xedf6066a2b290c185783862c7f4776a2c8077ad1", "0x9e5a52f57b3038f1b8eee45f28b3c1967e22799c")
     ]
     public func quote(sender: String, input: Token?, output: Token?, amount: String, slippageBPS: UInt32 = 50, venueID: String? = nil, fee: UInt32 = 3000, stable: Bool = false, viaWrapped: Bool = false, poolID: String? = nil) async throws -> DexQuote {
-        if let venueID { return try await EVMVenueClient(rpc: rpc).quote(sender: sender, input: input, output: output, amount: amount, slippage: slippageBPS, venueID: venueID, fee: fee, stable: stable, viaWrapped: viaWrapped, poolID: poolID) }
+        if let venueID { return try await EVMVenueClient(rpc: rpc, forQuote: true).quote(sender: sender, input: input, output: output, amount: amount, slippage: slippageBPS, venueID: venueID, fee: fee, stable: stable, viaWrapped: viaWrapped, poolID: poolID) }
         guard let deployment = Self.deployments[rpc.chain.id], rpc.chain.isEVM, rpc.chain.canTransfer, Ethereum.validateAddress(sender), slippageBPS > 0, slippageBPS <= 1000 else { throw WalletError.invalid(L("message.no_uniswap_v2_router02_is_configured_on_this_network_or")) }
+        let reads = ContractReadSession(.evm(rpc))
         for token in [input, output].compactMap({ $0 }) {
             guard token.chainID == rpc.chain.id else { throw WalletError.invalid(L("message.dex_token_network_does_not_match")) }
             let call = try ContractInvocation(contract: token.contract, signature: "decimals()", arguments: [])
-            guard try ContractABI.uint(await rpc.readContract(call)) == BigUInt(token.decimals) else { throw WalletError.invalid(L("message.token_decimals_differ_from_the_on_chain_contract_correct_the")) }
+            guard try ContractABI.uint(await reads.readContract(call)) == BigUInt(token.decimals) else { throw WalletError.invalid(L("message.token_decimals_differ_from_the_on_chain_contract_correct_the")) }
         }
         let amountIn = try Ethereum.parseUnits(amount, decimals: input?.decimals ?? rpc.chain.decimals)
         guard amountIn > 0 else { throw WalletError.invalid(L("message.swap_amount_must_be_greater_than_zero")) }
         let factoryCall = try ContractInvocation(contract: deployment.router, signature: "factory()", arguments: [])
-        let actualFactory = try ContractABI.address(await rpc.readContract(factoryCall))
+        let actualFactory = try ContractABI.address(await reads.readContract(factoryCall))
         guard actualFactory.lowercased() == deployment.factory else { throw WalletError.invalid(L("message.router_factory_does_not_match_the_bundled_deployment")) }
-        let wrapped = try ContractABI.address(await rpc.readContract(ContractInvocation(contract: deployment.router, signature: "WETH()", arguments: [])))
+        let wrapped = try ContractABI.address(await reads.readContract(ContractInvocation(contract: deployment.router, signature: "WETH()", arguments: [])))
         let path = [input?.contract ?? wrapped, output?.contract ?? wrapped]
         guard path[0].lowercased() != path[1].lowercased() else { throw WalletError.invalid(L("message.input_and_output_assets_are_identical_this_screen_does_not")) }
         let jsonPath = String(data: try JSONEncoder().encode(path), encoding: .utf8)!
         let encoded = try ContractInvocation(contract: deployment.router, signature: "getAmountsOut(uint256,address[])", arguments: [String(amountIn), jsonPath])
-        let amounts = try ContractABI.uintArray(await rpc.readContract(encoded), count: path.count)
+        let amounts = try ContractABI.uintArray(await reads.readContract(encoded), count: path.count)
         guard amounts.first == amountIn, let amountOut = amounts.last, amountOut > 0 else { throw WalletError.invalid(L("message.no_swap_liquidity_is_available")) }
         let minimum = amountOut * BigUInt(10_000 - slippageBPS) / 10_000
         guard minimum > 0 else { throw WalletError.invalid(L("message.minimum_received_amount_must_not_be_zero")) }

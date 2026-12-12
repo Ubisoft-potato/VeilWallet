@@ -86,15 +86,6 @@ public enum DexApprovalProgress: Equatable, Sendable {
 
 public extension TronDexQuote {
     func matchesApproval(_ call: TronInvocation) -> Bool {
-        guard let input, call.callValue == 0 else { return false }
-        let spender = mode == .v2 ? TronDexClient.v2Router : TronDexClient.permit2
-        if call.contract == input.contract, call.signature == "approve(address,uint256)", call.arguments.count == 2 {
-            return call.arguments[0].lowercased() == (try? TronAddress.evm(spender))?.lowercased()
-        }
-        if mode == .smart, call.contract == TronDexClient.permit2, call.signature == "approve(address,address,uint160,uint48)", call.arguments.count == 4 {
-            return call.arguments[0].lowercased() == (try? TronAddress.evm(input.contract))?.lowercased() &&
-                   call.arguments[1].lowercased() == (try? TronAddress.evm(TronDexClient.universalRouter))?.lowercased()
-        }
-        return false
+        TronDexAuthorization(quote: self).matchesApproval(call)
     }
 }

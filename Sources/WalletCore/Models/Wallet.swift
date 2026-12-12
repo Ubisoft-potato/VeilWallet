@@ -28,6 +28,32 @@ public struct Chain: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var name: String
     public var symbol: String
     public var rpcURL: String
+    // Absent in legacy records. A manually saved former default must survive migration.
+    public private(set) var rpcSelectedByUser: Bool?
+    // Persist the exact opt-in URL. A changed preset needs a fresh choice.
+    public private(set) var balanceRPC: String?
+    public var alternateBalanceURL: String? {
+        guard !isTestnet, configured else { return nil }
+        switch family {
+        case .bitcoin: return "https://btcscan.org/api"
+        case .aptos: return "https://aptos-rest.publicnode.com/v1"
+        default: return nil
+        }
+    }
+    public mutating func useAlternateForBalances(_ enabled: Bool) {
+        balanceRPC = enabled ? alternateBalanceURL : nil
+    }
+    public var balanceNetwork: Self {
+        guard let balanceRPC, balanceRPC == alternateBalanceURL else { return self }
+        var network = self
+        network.rpcURL = balanceRPC
+        return network
+    }
+    public mutating func selectRPC(_ url: String) {
+        balanceRPC = nil
+        rpcURL = url
+        rpcSelectedByUser = true
+    }
     public var isTestnet: Bool
     public var familyHint: NetworkFamily?
     public var profileIDs: [String]?

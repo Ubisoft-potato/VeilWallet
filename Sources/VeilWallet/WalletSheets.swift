@@ -6,6 +6,7 @@ import CoreImage.CIFilterBuiltins
 struct SheetFrame<Content: View>: View {
     let title: String
     let subtitle: String
+    var width: CGFloat = 580
     @ViewBuilder var content: Content
     @Environment(\.dismiss) private var dismiss
     var body: some View {
@@ -17,8 +18,8 @@ struct SheetFrame<Content: View>: View {
                     .keyboardShortcut(.cancelAction)
             }
             content
-        }.padding(30).frame(width: 580).background(Color.veilBackground)
-            .buttonStyle(SecondaryButton()).disclosureGroupStyle(WalletDisclosureStyle()).controlSize(.large)
+        }.padding(30).frame(width: width).background(Color.veilBackground)
+            .walletControls()
     }
 }
 struct AddWalletView: View {
@@ -70,17 +71,20 @@ struct AddWalletView: View {
     private var importHeight: CGFloat { min(520, max(340, (NSScreen.main?.visibleFrame.height ?? 820) - 260)) }
     private var form: some View {
         VStack(alignment: .leading, spacing: 17) {
-            Picker(L("message.method"), selection: $mode) {
-                Text(L("message.create")).tag(0); Text(L("message.recovery_phrase")).tag(1); Text(L("message.private_key")).tag(2); Text(L("message.watch_only_531c2354")).tag(3)
-            }.pickerStyle(.segmented)
-            FieldLabel(title: L("message.wallet_name")) { TextField(L("wallet.default_name"), text: $name) }
+            WalletSegments(title: L("message.method"), selection: $mode, options: [
+                (0, L("message.create")),
+                (1, L("message.recovery_phrase")),
+                (2, L("message.private_key")),
+                (3, L("message.watch_only_531c2354"))
+            ])
+            FieldLabel(title: L("message.wallet_name")) { WalletInput(L("wallet.default_name"), text: $name) }
             if mode >= 2 {
-                Picker(L("message.key_family_address_type"), selection: $selectedProfile) {
-                    ForEach(mode == 2 ? AccountProfile.all.filter(\.supportsKeyImport) : AccountProfile.all) { item in Text(item.name).tag(item.id) }
-                }
+                WalletChoiceField(title: L("message.key_family_address_type"), selection: $selectedProfile,
+                                  options: (mode == 2 ? AccountProfile.all.filter(\.supportsKeyImport) : AccountProfile.all)
+                                    .map { WalletChoice(id: $0.id, title: $0.name, keywords: $0.id) })
                 FieldLabel(title: mode == 3 ? (profile.family == .eos ? L("message.on_chain_account_name") : profile.family == .starknet ? L("message.starknet_account_contract_address_not_a_public_key") : L("message.address_on_the_selected_network")) : profile.keyHint) {
-                    if mode == 3 { TextField(L("message.address_account_name"), text: $material).font(.system(size: 11, design: .monospaced)) }
-                    else { SecureField(L("message.decrypted_and_stored_locally_only"), text: $material).font(.system(size: 11, design: .monospaced)) }
+                    if mode == 3 { WalletInput(L("message.address_account_name"), text: $material).font(.system(size: 11, design: .monospaced)) }
+                    else { WalletSecureInput(L("message.decrypted_and_stored_locally_only"), text: $material).font(.system(size: 11, design: .monospaced)) }
                 }
                 Text(mode == 3 ? L("message.watch_only_wallets_store_addresses_and_cannot_sign") : L("message.a_private_key_imports_only_into_its_selected_key_family"))
                     .font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(4)
@@ -94,7 +98,9 @@ struct AddWalletView: View {
                 Pill(text: L("message.derives_every_supported_key_family_0_networks_identity_protocols", NetworkCatalog.chains.count))
                 if mode == 0 {
                     HStack {
-                        Picker(L("message.word_count"), selection: $wordCount) { Text(L("message.12_words")).tag(12); Text(L("message.24_words")).tag(24) }.frame(width: 155)
+                        WalletChoiceField(title: L("message.word_count"), value: $wordCount, choices: [
+                            (12, "12", L("message.12_words")), (24, "24", L("message.24_words"))
+                        ], showTitle: false).frame(width: 155)
                         Spacer(); Button(generated.isEmpty ? L("message.generate_recovery_phrase") : L("message.generate_again")) { generate() }
                     }
                     if !generated.isEmpty {
@@ -102,20 +108,21 @@ struct AddWalletView: View {
                         Text(L("message.write_this_down_offline_the_phrase_and_passphrase_together_determine")).font(.system(size: 11)).foregroundStyle(.orange)
                         HStack {
                             ForEach(0..<quiz.count, id: \.self) { i in
-                                FieldLabel(title: L("message.word_0", quiz[i] + 1)) { SecureField(L("message.confirm_backup"), text: $answers[i]) }
+                                FieldLabel(title: L("message.word_0", quiz[i] + 1)) { WalletSecureInput(L("message.confirm_backup"), text: $answers[i]) }
                             }
                         }
                     }
                 } else {
                     MnemonicInputGrid(draft: $mnemonicDraft)
                 }
-                FieldLabel(title: L("message.bip39_passphrase_optional_changes_every_address_and_cannot_be_recovered")) { SecureField(L("message.leave_blank_for_no_passphrase"), text: $passphrase) }
-                FieldLabel(title: L("message.account_address_index_each_chain_uses_its_standard_path")) { TextField("0", text: $accountIndex) }
+                FieldLabel(title: L("message.bip39_passphrase_optional_changes_every_address_and_cannot_be_recovered")) { WalletSecureInput(L("message.leave_blank_for_no_passphrase"), text: $passphrase) }
+                FieldLabel(title: L("message.account_address_index_each_chain_uses_its_standard_path")) { WalletInput("0", text: $accountIndex) }
                 DisclosureGroup(L("message.advanced_custom_derivation_paths"), isExpanded: $advanced) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Picker(L("message.account_family_to_override"), selection: $overrideProfile) { ForEach(AccountProfile.derivable) { item in Text(item.name).tag(item.id) } }
+                        WalletChoiceField(title: L("message.account_family_to_override"), selection: $overrideProfile,
+                                          options: AccountProfile.derivable.map { WalletChoice(id: $0.id, title: $0.name, keywords: $0.id) })
                         HStack {
-                            TextField(AccountProfile.find(overrideProfile)?.path(index: UInt32(accountIndex) ?? 0) ?? "m/…", text: $overridePath).textFieldStyle(.roundedBorder)
+                            WalletInput(AccountProfile.find(overrideProfile)?.path(index: UInt32(accountIndex) ?? 0) ?? "m/…", text: $overridePath)
                             Button(L("message.apply_path")) {
                                 let path = overridePath.trimmingCharacters(in: .whitespacesAndNewlines)
                                 if path.isEmpty { overrides[overrideProfile] = nil } else { overrides[overrideProfile] = path }
@@ -254,9 +261,12 @@ struct AddTokenView: View {
     var body: some View {
         SheetFrame(title: L("message.manage_tokens"), subtitle: L("message.bundled_contracts_and_icons_are_local_verify_network_address_and")) {
             Pill(text: model.chain.name)
-            Picker(L("message.token_source"), selection: $mode) { Text(L("message.bundled_tokens")).tag(0); Text(L("message.custom_tokens")).tag(1) }.pickerStyle(.segmented)
+            WalletSegments(title: L("message.token_source"), selection: $mode, options: [
+                (0, L("message.bundled_tokens")),
+                (1, L("message.custom_tokens"))
+            ])
             if mode == 0 {
-                TextField(L("message.search_tokens_or_contracts"), text: $search).textFieldStyle(.roundedBorder)
+                ListSearch(prompt: L("message.search_tokens_or_contracts"), text: $search)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         ForEach(TokenCatalog.all.filter { $0.chainID == model.chainID && (search.isEmpty || [$0.symbol,$0.name,$0.contract].joined(separator: " ").localizedCaseInsensitiveContains(search)) }) { preset in
@@ -271,10 +281,10 @@ struct AddTokenView: View {
                 }.frame(height: 330)
                 Text(L("message.bundled_tokens_are_queried_automatically_native_issued_bridged_and_legacy")).font(.system(size: 12)).foregroundStyle(.secondary)
             } else {
-            FieldLabel(title: L("message.contract_address")) { TextField(model.chain.family == .tron ? "T…" : "0x…", text: $contract) }
+            FieldLabel(title: L("message.contract_address")) { WalletInput(model.chain.family == .tron ? "T…" : "0x…", text: $contract) }
             HStack {
-                FieldLabel(title: L("message.token_symbol")) { TextField(L("placeholder.token_symbol"), text: $symbol) }
-                FieldLabel(title: L("message.decimals_0_36")) { TextField("18", text: $decimals) }
+                FieldLabel(title: L("message.token_symbol")) { WalletInput(L("placeholder.token_symbol"), text: $symbol) }
+                FieldLabel(title: L("message.decimals_0_36")) { WalletInput("18", text: $decimals) }
             }
             Text(L("message.token_lists_and_icons_are_not_downloaded_at_runtime_symbols")).font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(5)
             ErrorText(text: error)
@@ -311,7 +321,7 @@ struct BackupView: View {
                 if !passphrase.isEmpty { Text(L("message.bip39_passphrase_0", passphrase)).font(.system(size: 12, design: .monospaced)).privacySensitive() }
                 Text(L("message.the_backup_is_hidden_when_the_window_closes_the_app")).font(.system(size: 12)).foregroundStyle(.orange)
             } else {
-                FieldLabel(title: L("message.verify_vault_password_again")) { SecureField(L("message.password"), text: $password) }
+                FieldLabel(title: L("message.verify_vault_password_again")) { WalletSecureInput(L("message.password"), text: $password) }
                 ErrorText(text: error)
                 Button(busy ? L("message.verifying") : L("message.reveal_backup")) {
                     guard let id = model.walletID else { return }; busy = true
@@ -344,14 +354,18 @@ struct ManageWalletView: View {
     @ViewState private var error: String?
     var body: some View {
         SheetFrame(title: L("message.manage_wallet"), subtitle: L("message.0_local_settings", model.wallet?.name ?? "")) {
-            Picker(L("message.action"), selection: $mode) { Text(L("message.rename")).tag(0); Text(L("message.change_password")).tag(1); Text(L("message.remove_wallet")).tag(2) }.pickerStyle(.segmented).disabled(busy)
+            WalletSegments(title: L("message.action"), selection: $mode, options: [
+                (0, L("message.rename")),
+                (1, L("message.change_password")),
+                (2, L("message.remove_wallet"))
+            ]).disabled(busy)
             if mode == 0 {
-                FieldLabel(title: L("message.wallet_name")) { TextField(L("message.name"), text: $name) }
+                FieldLabel(title: L("message.wallet_name")) { WalletInput(L("message.name"), text: $name) }
             } else {
-                FieldLabel(title: L("message.current_vault_password")) { SecureField(L("message.current_password"), text: $password) }
+                FieldLabel(title: L("message.current_vault_password")) { WalletSecureInput(L("message.current_password"), text: $password) }
                 if mode == 1 {
-                    FieldLabel(title: L("message.new_password_at_least_12_characters")) { SecureField(L("message.new_password"), text: $replacement) }
-                    FieldLabel(title: L("message.confirm_new_password")) { SecureField(L("message.enter_new_password_again"), text: $confirmation) }
+                    FieldLabel(title: L("message.new_password_at_least_12_characters")) { WalletSecureInput(L("message.new_password"), text: $replacement) }
+                    FieldLabel(title: L("message.confirm_new_password")) { WalletSecureInput(L("message.enter_new_password_again"), text: $confirmation) }
                     Text(L("message.this_re_encrypts_the_entire_vault_and_applies_to_every")).font(.system(size: 12)).foregroundStyle(.secondary)
                 } else {
                     Text(L("message.removal_deletes_this_wallet_s_local_keys_and_cannot_be")).font(.system(size: 12)).foregroundStyle(.orange).lineSpacing(5)

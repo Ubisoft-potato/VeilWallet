@@ -4,7 +4,9 @@
 
 **A native macOS wallet for local keys, multichain assets and Tor-routed connections.**
 
-Veil Wallet brings wallet management, portfolio tracking, supported transfers and on-chain interactions into a SwiftUI/AppKit desktop app. English and Simplified Chinese switch immediately. No account registration, analytics SDK, embedded browser or runtime artwork downloads.
+Track balances across networks, swap on EVM and TRON, bridge USDT and inspect contracts in a native SwiftUI/AppKit app. Switch between English and Simplified Chinese without restarting. No account registration, analytics SDK, embedded browser or runtime artwork downloads.
+
+This page shows the current `main` branch. [Build from source](#build-from-source) for the updated controls, parallel balance checks and contract forms. The [v0.10.9 installer](#install) predates these changes.
 
 **v0.10.9 · Development preview · macOS 14+ · Apple Silicon.** The project has not undergone an independent security audit, Apple notarization or complete live-funds acceptance. Read the [security model](Documentation/SECURITY.md) before using it.
 
@@ -19,7 +21,7 @@ Veil Wallet brings wallet management, portfolio tracking, supported transfers an
 | **Manage your keys** | Create/import English BIP39 phrases, supported private-key formats or watch-only addresses. Multiple wallets, address previews, password-protected backup display and wallet management. |
 | **See your assets** | Collapsible cross-network asset groups with exact combined balances, network price ranges and USD values; 59 EVM/TRON token presets, manual tokens, local icons, searchable networks and partial/stale-aware valuation. |
 | **Send and manage transactions** | Supported EVM, BTC/LTC, SOL, TRX, APT, Cosmos Bank and XMR flows. Encrypted local archives, receipt checks and protocol-specific recovery actions. |
-| **Interact on-chain** | Typed EVM calls, 82 configured EVM DEX deployments, TRON SunSwap/SUN routes and separate approval-to-swap confirmation. |
+| **Interact on-chain** | [ABI-driven EVM/TRON contract calls](Documentation/CONTRACTS.md), common token presets, typed inputs/results, 82 configured EVM DEX deployments, TRON SunSwap/SUN routes and separate approval-to-swap confirmation. |
 | **Bridge supported assets** | Fixed USDT routes ETH↔TRON and ETH↔BSC, with separate source and destination verification. |
 | **Use supported privacy pools** | Fixed-denomination Classic ETH/BNB pools, separate note backups, bundled offline proving and direct withdrawals. |
 | **Control the desktop experience** | Configurable idle lock, default 30 minutes; local settings, keyboard navigation, full-row disclosures and immediate language switching. |
@@ -34,6 +36,17 @@ The catalog contains **81 EVM mainnets, Sepolia and BSC testnets, 39 non-EVM net
 | Quotes, exact approvals and swaps are separate steps. | Search by name, symbol or chain ID; filter popular, funded and test networks. |
 
 EVM swaps use supported fixed deployments and local calldata construction. TRON SUN uses a Tor-routed candidate-route service with local validation. An approval is not a completed swap: verify its receipt, obtain a fresh quote and confirm the next signature. See [DEX versions and limits](Documentation/DEX.md).
+
+EVM and TRON share asset reversal, balance-based amounts, slippage presets and live expiry indicators. Pending bridges stay in Transactions after source confirmation. For EVM destinations, an optional recent-event lookup can find the destination hash through the selected RPC.
+
+TRON prepares required approvals before fetching the final price quote. It checks each saved approval's solidified receipt automatically, then presents the next required review. Every signature remains separately confirmed; authorization waiting time does not age the final swap quote.
+
+### USDT bridges and contract calls
+
+| [Direct bridge routes](Documentation/BRIDGES_PRIVACY.md#bridge-routes) | [Contract interfaces](Documentation/CONTRACTS.md) |
+|:--:|:--:|
+| ![Allbridge OFT route from Ethereum to TRON](Assets/Readme/bridge.png) | ![Read-only USDC balance query on Base](Assets/Readme/contract.png) |
+| Allbridge OFT connects Ethereum and TRON. Stargate V2 connects Ethereum and BNB Chain. Verify destination delivery separately. | Choose a token preset or import an ABI. Watch-only accounts can query contract state. Writes require separate review and signing. |
 
 ### Transactions you can inspect
 
@@ -92,6 +105,8 @@ Removing/replacing the App normally leaves wallet files and the local Keychain i
 - Create/import a wallet or add a watch-only address. Compare the address preview with your original wallet before proceeding.
 - Back up the recovery material offline. A valid phrase alone does not establish the correct passphrase/path/account index.
 - Tor starts **after successful unlock**. Network actions wait for its own 100% bootstrap. Offline address/import/backup functions remain available if connection fails.
+- Asset refresh schedules up to eight tasks across networks, with at most two per host. Cancel a scan or retry failures separately. New Ethereum configurations use PublicNode. Existing dRPC settings are preserved until explicitly changed.
+- Review failures by network on the assets page. Retry one network or test its balance endpoint through Tor. Settings supports draft endpoint tests for EVM, TRON, BTC, LTC, Solana, Aptos and Sui. [Request pacing](Documentation/SECURITY.md#request-pacing-and-recovery) applies across pages. The wallet displays cooldowns during quotes and never retries broadcasts automatically. New TRON swaps open on direct SunSwap V2. You can also select SUN smart routing or use the SUN Universal Router with a single on-chain V2 pool. Each choice requires a fresh authorization check.
 - In Settings, select language, idle-lock interval, asset-refresh scope or a trusted supported endpoint. IP-based obfs4 bridges can be set for the current process.
 
 ## Build from source

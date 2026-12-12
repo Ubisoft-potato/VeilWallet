@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "reviewedDate": "2026-11-12",
+  "reviewedDate": "2026-12-12",
   "entries": [
     {
       "path": "Configuration/AppIcon.icns",
@@ -150,11 +150,11 @@
     },
     {
       "path": "Sources/VeilWallet/PreviewRenderer.swift",
-      "sha256": "fa018a8d6d76caa1486a6e95416a32e4d07ed03bbab81e97fd7031c12d7c0f90",
+      "sha256": "3f18e43d1e3df0904ef140f77981868cbdf6cc9dec7cde993ea4cc8648bfc290",
       "rules": [
         "mnemonic-words"
       ],
-      "reason": "Unchanged public BIP39 test vector in DEBUG-only offline UI renderer; added empty 24-word import preview and adjusted import preview sizes."
+      "reason": "Unchanged standard public BIP39 vector in the offline DEBUG renderer. Updated native control styles and contract preview size."
     },
     {
       "path": "Sources/WalletCore/Crypto/EVMEnvelopeVerification.swift",
@@ -174,19 +174,19 @@
     },
     {
       "path": "Sources/WalletCore/Models/Bridge.swift",
-      "sha256": "67f60b3a19a62d98f3fd777c66e59e67c5df43a724e320f82da1ed2871780200",
+      "sha256": "fd479dbea661bef06b078a0196655e809c36d5632ccf1099d761ea47d5094cd7",
       "rules": [
         "gitleaks/generic-api-key"
       ],
-      "reason": "Public bridge and stablecoin contract deployment addresses with source links."
+      "reason": "Unchanged public bridge deployments and token contract addresses. Source and destination delivery checks changed outside the matched lines."
     },
     {
       "path": "Sources/WalletCore/Models/EVMNetworkSupport.swift",
-      "sha256": "7b9b4dec5705e7859371f67e3625a88692d6f9b73c279d27cba5a3f3e8b6c69f",
+      "sha256": "21afb79e8d5c5a9bca85712418447255cbb660669ee8290ab6a40c56e988952b",
       "rules": [
         "hex-32-bytes"
       ],
-      "reason": "Public Ethereum genesis identifier for ETHW validation; display notices localized without changing the network constant. Migrated translated text to native i18n resource identifiers; immutable public constants match the previously reviewed staged tree."
+      "reason": "Unchanged public Ethereum genesis identifier used to validate ETHW."
     },
     {
       "path": "Sources/WalletCore/Networking/CosmosTransferClient.swift",
@@ -198,27 +198,19 @@
     },
     {
       "path": "Sources/WalletCore/Networking/NativeBalanceClient.swift",
-      "sha256": "bddb656375329c76fd79efed8bd6a376f69c5c0e8c547cde3a44c2cea9dbba58",
+      "sha256": "e0e4b74d7d9daa7a18b3ac4536d3f1d048525a9487d4ed22829f7a04d57351f4",
       "rules": [
         "hex-32-bytes"
       ],
-      "reason": "Public mainnet genesis identifiers and Starknet token contract; display errors localized without changing identifiers. Migrated translated text to native i18n resource identifiers; immutable public constants match the previously reviewed staged tree."
+      "reason": "Existing public genesis and token contract constants match the previously reviewed source."
     },
     {
       "path": "Sources/WalletCore/Networking/NativeTransactionManagement.swift",
-      "sha256": "5acf2a666014d991184bc39681830a5c0f92a669c92b7cd8ebc667c1460b11af",
+      "sha256": "6fc3ecf10694cdbe8d5bc59c5f7f32d3aab2e9b3a1706924ba4d4f1242feceb5",
       "rules": [
         "hex-32-bytes"
       ],
-      "reason": "Public Bitcoin mainnet genesis hash; display descriptions/errors localized without changing receipt policy or protocol identifier. Migrated translated text to native i18n resource identifiers; immutable public constants match the previously reviewed staged tree."
-    },
-    {
-      "path": "Sources/WalletCore/Networking/TronContractClient.swift",
-      "sha256": "3cbc7e06a18769e9dff7152da8f74b2a1388211e19c670807ff91795438a358b",
-      "rules": [
-        "hex-32-bytes"
-      ],
-      "reason": "Public TRON mainnet genesis identifier; display errors localized without changing network identity. Migrated translated text to native i18n resource identifiers; immutable public constants match the previously reviewed staged tree."
+      "reason": "The existing public Bitcoin mainnet genesis hash is unchanged. Added deadline-error classification reads only a known four-byte custom error after confirmed failed TRON execution; no addresses, keys or personal receipt values are embedded."
     },
     {
       "path": "Sources/WalletCore/Resources/AssetLogos/asset-ada.png",
@@ -974,44 +966,44 @@
     },
     {
       "path": "Sources/WalletCore/Resources/en.lproj/Localizable.strings",
-      "sha256": "83fd649c156de24f5f19f94b29df1c2d951d33a1a80d366d506a217de702c992",
+      "sha256": "247ab15ffdd9ddad92d7bac22a38d0c199ea805021cbe981658ba714d4f42725",
       "rules": [
         "secret-literal"
       ],
-      "reason": "Existing reviewed UI labels are byte-for-byte unchanged. The two new labels describe copy success and failure."
+      "reason": "Every matched password or passphrase label is identical to the previously reviewed localization. The new text describes public UI controls and status messages."
     },
     {
       "path": "Sources/WalletCore/Resources/i18n.json",
-      "sha256": "59ee45799c7b8d269952a85c4617b55094e1b7a1786395af010eef245db99284",
+      "sha256": "815a740378867c3ddeedc38fe713285daa19e777abdff9d73b6b4ebb963c1ceb",
       "rules": [
         "secret-literal"
       ],
-      "reason": "Public interface labels, stable message identifiers and legacy display aliases only. Scanner matches words such as password in translation keys; these are not stored passwords. All migrated text pairs match the previously reviewed catalog; additions are language controls, section labels and protocol-unit placeholders."
+      "reason": "Existing reviewed interface labels and protocol state aliases are unchanged. Added English/Chinese aliases map the public deadline failure message to a stable resource key for stored transaction display; no credentials or wallet data."
     },
     {
       "path": "Sources/WalletCore/Resources/zh-Hans.lproj/Localizable.strings",
-      "sha256": "51bedbad80c3b068f5c0ff05494f11483d9b8c487b98c2a8fd168c19adeb684c",
+      "sha256": "923fa05d4ed7abb539d51a82afb256deef8fc5d8f4b0e3b1e96a533865644be1",
       "rules": [
         "secret-literal"
       ],
-      "reason": "Existing reviewed UI labels are byte-for-byte unchanged. The two new labels describe copy success and failure."
+      "reason": "Every matched password or passphrase label is identical to the previously reviewed localization. The new text describes public UI controls and status messages."
     },
     {
       "path": "Tests/WalletCoreTests/AssetExperienceTests.swift",
-      "sha256": "5cd1b0b8780a40ae688120adc8f4f2084d11eb28cd6b45d94bd61ac6de59bcf8",
+      "sha256": "058368cb74b86dfc061ff787c732cb46fedb2c8c42aefc895f0ad17a3f3966d1",
       "rules": [
         "hex-32-bytes",
         "mnemonic-words"
       ],
-      "reason": "Reviewed public BIP32/BIP39 or Litecoin upstream vectors, fixture-derived keys, synthetic test passwords and public protocol/mock constants; never use for funds."
+      "reason": "Existing public fixture hash and BIP39 test vector match the previously reviewed test."
     },
     {
       "path": "Tests/WalletCoreTests/BridgePrivacyTests.swift",
-      "sha256": "09f0d77fda4a08258cc4e061424271ce46c387255ac5a5110f00474d52d1f4c2",
+      "sha256": "64a4afeb27f3a23887aba2519e3db1357260803322d2903ac2c964de79959fa3",
       "rules": [
         "hex-32-bytes"
       ],
-      "reason": "Existing public protocol/mock constants and disposable vectors; only the localized expected bridge-status assertion changed. Never fund fixtures. Migrated translated text to native i18n resource identifiers; immutable public constants match the previously reviewed staged tree."
+      "reason": "Unchanged public bridge test constant, checked against the previous version."
     },
     {
       "path": "Tests/WalletCoreTests/CryptoTests.swift",
@@ -1082,12 +1074,12 @@
     },
     {
       "path": "Tests/WalletCoreTests/NativeBalanceTests.swift",
-      "sha256": "87f7e3ba7358a1618b97c937aea36a600b392f96e47dae76c18fffec3efc4e40",
+      "sha256": "dd1b7029cbf52f02fa079468e18aef217f766169da14c5a9da06d4bea2e125cb",
       "rules": [
         "hex-32-bytes",
         "mnemonic-words"
       ],
-      "reason": "Reviewed public BIP32/BIP39 or Litecoin upstream vectors, fixture-derived keys, synthetic test passwords and public protocol/mock constants; never use for funds."
+      "reason": "Existing public genesis and test vectors match the previously reviewed fixtures."
     },
     {
       "path": "Tests/WalletCoreTests/NativeTransactionExpiryTests.swift",
@@ -1131,19 +1123,19 @@
     },
     {
       "path": "Tests/WalletCoreTests/TronDexTests.swift",
-      "sha256": "71c068df917fb605e86c64dbc0e5bb84da52af29388ec55e95cefb6692e25219",
+      "sha256": "bd6f2d1b3acbcb146389e2030fd6302de77c17f0c48f8a51867f7628c19bdeab",
       "rules": [
         "hex-32-bytes"
       ],
-      "reason": "Reviewed public TRON mainnet genesis hash and fixed public token/contract fixtures; added mock approval and receipt tests contain no private wallet data."
+      "reason": "The public TRON genesis identifier is unchanged across the new authorization and quote timing tests."
     },
     {
       "path": "Tests/WalletCoreTests/TronReceiptTests.swift",
-      "sha256": "30b7876ad4579fdc6b358117b0d4ecb545567604f8d431d66112795837367bdb",
+      "sha256": "998b98186957e63cfccdfbcc94c05c68b0f8bb9cf16d3e9d90a3a3f23948dae6",
       "rules": [
         "hex-32-bytes"
       ],
-      "reason": "Reviewed public BIP32/BIP39 or Litecoin upstream vectors, fixture-derived keys, synthetic test passwords and public protocol/mock constants; never use for funds."
+      "reason": "The public TRON genesis fixture is unchanged. Added a synthetic deadline-failure receipt using the protocol error selector and a repeated-digit mock transaction hash; no user receipt or account data."
     },
     {
       "path": "Tests/WalletCoreTests/UTXOManagementTests.swift",
@@ -1164,11 +1156,11 @@
     },
     {
       "path": "Tools/TorSmoke/TorSmoke.swift",
-      "sha256": "fee5f3027d1fdd61e1af520f1507945a37ef422e9a240a93f98ca3e57f1acc08",
+      "sha256": "bc017548a10a6d333925371e1df150213eb1e82f400253e118efe8f9a61f67a9",
       "rules": [
         "mnemonic-words"
       ],
-      "reason": "Standard public BIP39 abandon/about test vector, used only by explicitly enabled developer network probes; reviewed output label correction."
+      "reason": "Unchanged standard public BIP39 test vector in the developer probe."
     },
     {
       "path": "Vendor/OKXWalletSDK/coins/aptos/README.md",
@@ -2395,7 +2387,7 @@
     },
     {
       "path": "Assets/Readme/overview.png",
-      "sha256": "04e66694451920d5cba76a41b1ebfb692160be88d59dd99d829da4cfa74a5b6d",
+      "sha256": "e6f6f028610f99f2bd3be8b423215212ffe65d6069f1dcacdcaf2c7d7e8c6316",
       "rules": [
         "binary-review"
       ],
@@ -2403,7 +2395,7 @@
     },
     {
       "path": "Assets/Readme/swap.png",
-      "sha256": "dcf90d18853605f0b48831b2815136779638cb85236084ca1b654eae737c960a",
+      "sha256": "202369c2c70e2a10cf7b87d6f8a8e5dcb97819295d3405a90450e6aa4e2f922d",
       "rules": [
         "binary-review"
       ],
@@ -2411,7 +2403,7 @@
     },
     {
       "path": "Assets/Readme/networks.png",
-      "sha256": "68fe453e96e43cd7ddfd108f96251121010ec7f7f258913758dc823b7d6ab25f",
+      "sha256": "72ccbbab413eee110ca4fc9c47aad1a211c5219e55382fbc9c67e65f2cf087c8",
       "rules": [
         "binary-review"
       ],
@@ -2419,27 +2411,43 @@
     },
     {
       "path": "Assets/Readme/transactions.png",
-      "sha256": "4e8dd45163b28aec90c5378ec68a92717d7328e48e5f5c9045c8c866dfcdc68b",
+      "sha256": "b3eb6ccab4339348939156e7e62c4ef8516f5e6ab96228ae50c79ae79fa7272f",
       "rules": [
         "binary-review"
       ],
       "reason": "Reviewed native offline public-fixture product image from transactions-preview.png. Visual and local OCR review; synthetic/public data only, standard sRGB pixels with no EXIF or text chunks. See Assets/Readme/manifest.json for provenance."
     },
     {
+      "path": "Assets/Readme/bridge.png",
+      "sha256": "f45da75bbc76548d7792dc32b68a691c1b7d9c800d9a4acc6076486e965249e7",
+      "rules": [
+        "binary-review"
+      ],
+      "reason": "Reviewed native offline public-fixture product image from bridge-preview.png. Visual and local OCR review; synthetic/public data only, standard sRGB pixels with no EXIF or text chunks. See Assets/Readme/manifest.json for provenance."
+    },
+    {
+      "path": "Assets/Readme/contract.png",
+      "sha256": "8f2d07aa3e2ba1c130c713d1dcbb04dcfcf42a882d261fd6cea27f390a7ad79d",
+      "rules": [
+        "binary-review"
+      ],
+      "reason": "Reviewed native offline public-fixture product image from contract-preview.png. Visual and local OCR review; synthetic/public data only, standard sRGB pixels with no EXIF or text chunks. See Assets/Readme/manifest.json for provenance."
+    },
+    {
       "path": "Assets/Readme/manifest.json",
-      "sha256": "3ce0c8881dc74052a11c907b382783770fc94853e0606a74cd74d3d0717ee061",
+      "sha256": "375d628887c8cd305be437db9eec1a33aca1502075c28a66440cf4584db7b17f",
       "rules": [
         "hex-32-bytes"
       ],
-      "reason": "Public README image checksums recomputed from the reviewed local PNG/SVG files. Banner version updated; original PNG captures retain their recorded public-fixture capture version."
+      "reason": "Public image checksums verified against the updated banner and six reviewed native offline renders."
     },
     {
       "path": "Configuration/PrivacyDependencyPolicy.json",
-      "sha256": "74e2d5b4df10ad645d1ce9ab4140b9e7d42842595d978a71914d451a7dfe02b8",
+      "sha256": "d2beee19c9a597d046492945a6dd0b79e6fb7ffee1bac7916fd0109db25c5906",
       "rules": [
         "hex-32-bytes"
       ],
-      "reason": "Public upstream snarkjs entry SHA256 recorded before its reviewed prover-only replacement, plus recomputed hashes of the public proof adapter, restricted entry and native verification boundary. Integrity identifiers only, no wallet keys or notes."
+      "reason": "Known upstream snarkjs SHA256 and three public source guard digests. All guard values were verified against their tracked files."
     },
     {
       "path": "Configuration/ReleaseSources.json",
@@ -2464,6 +2472,31 @@
         "hex-32-bytes"
       ],
       "reason": "SHA256 of public ETHTornado artifact from pinned Tornado CLI revision 378ddf8b8b92a4924037d7b64a94dbfd5a7dd6e8; isolated developer fixture only."
+    },
+    {
+      "path": "Tests/WalletCoreTests/Fixtures/contract-interface-reference.json",
+      "sha256": "bec55b2c2d395ec48abe92bdc357b70174ab0618b0aa80486d536891d2b54cd3",
+      "rules": [
+        "hex-32-bytes"
+      ],
+      "reason": "Independent Ethers ABI vectors contain repeated ab/cd bytes32 values and ABI padding, with public burn addresses and synthetic scalar/string data. No private key, seed or personal wallet data."
+    },
+    {
+      "path": "Tests/WalletCoreTests/ParallelPortfolioTests.swift",
+      "sha256": "aefad65559eb4aa8e6526876c6e248295eea48b5cc70ca44bc8132dd371fe4de",
+      "rules": [
+        "hex-32-bytes",
+        "mnemonic-words"
+      ],
+      "reason": "Public Bitcoin genesis hash and two uses of the exact standard BIP39 test vector already reviewed in NativeBalanceTests."
+    },
+    {
+      "path": "Tools/TorSmoke/PortfolioProbe.swift",
+      "sha256": "11cc9e5d1d1289e3b3828455e7d8e9bfe0983862d196f51ccd55ba8192be9ec3",
+      "rules": [
+        "mnemonic-words"
+      ],
+      "reason": "Both phrases match the published standard BIP39 test vector used by the offline public preview renderer."
     }
   ]
 }

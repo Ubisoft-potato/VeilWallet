@@ -35,7 +35,7 @@ public struct NativeTransferPlan: Sendable {
         self.chainID = chainID; self.profileID = profileID; self.family = family; self.sender = sender; self.recipient = recipient; self.amount = amount; self.feeBudget = feeBudget; self.preparedAt = preparedAt; self.details = details; self.payload = payload; self.unsigned = unsigned; self.contract = contract; self.swap = swap
         self.bridge = bridge
     }
-    public var isExpired: Bool { Date().timeIntervalSince(preparedAt) > 90 }
+    public var isExpired: Bool { !(0...90).contains(Date().timeIntervalSince(preparedAt)) || swap?.isExpired == true || bridge?.isExpired == true }
     public func sameTransaction(as other: NativeTransferPlan) -> Bool {
         chainID == other.chainID && family == other.family && profileID == other.profileID && sender == other.sender &&
         recipient == other.recipient && amount == other.amount && unsigned == other.unsigned && payload == other.payload && contract == other.contract

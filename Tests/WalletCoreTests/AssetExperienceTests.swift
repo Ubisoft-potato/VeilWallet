@@ -64,6 +64,19 @@ struct AssetExperienceTests {
         #expect(merged.first { $0.id == eth.id }?.decimals == 6)
         for preset in TokenCatalog.all { #expect(AssetArtwork.url(preset.logo) != nil) }
     }
+    @Test func indexedPresetsKeepValidatedAddressesAndChainScopedOverrides() throws {
+        let custom = try Token(chainID: 1, contract: "0x000000000000000000000000000000000000dEaD", symbol: "TEST", decimals: 7)
+        let all = TokenCatalog.merged(with: [custom, custom])
+        let decoded = try JSONDecoder().decode([TokenPreset].self, from: JSONEncoder().encode(TokenCatalog.all))
+        #expect(decoded.map(\.token) == TokenCatalog.all.map(\.token))
+        for id in [1, 56, TronAddress.chainID] {
+            #expect(TokenCatalog.on(id, custom: [custom, custom]) == all.filter { $0.chainID == id })
+        }
+        for preset in decoded {
+            #expect(TokenCatalog.preset(for: preset.token)?.id == preset.id)
+        }
+    }
+
     @Test func plannerSeparatesWalletsScopesAndProtectsLocalScanAccounts() throws {
         let ids = ["evm","tron","monero.ledger","ltc.nested","ltc.nested.compat","ltc.mweb"]
         let accounts = try MultichainCrypto.deriveAccounts(phrase: phrase, profiles: ids.compactMap(AccountProfile.find))

@@ -30,7 +30,7 @@ import WalletCore
         try capture(AddWalletView(mode: 1).environmentObject(model), to: destination.deletingLastPathComponent().appendingPathComponent("import-preview.png"), size: NSSize(width: 580, height: 780))
         try capture(AddWalletView(mode: 1, mnemonicWordCount: 24).environmentObject(model), to: destination.deletingLastPathComponent().appendingPathComponent("import-24-preview.png"), size: NSSize(width: 580, height: 780))
         try capture(AddWalletView(mode: 1, previewAccounts: accounts).environmentObject(model), to: destination.deletingLastPathComponent().appendingPathComponent("import-addresses-preview.png"), size: NSSize(width: 580, height: 680))
-        try capture(ContractCallView().environmentObject(model), to: destination.deletingLastPathComponent().appendingPathComponent("contract-preview.png"), size: NSSize(width: 650, height: 700))
+        try capture(ContractCallView().environmentObject(model), to: destination.deletingLastPathComponent().appendingPathComponent("contract-preview.png"), size: NSSize(width: 720, height: 900))
         try capture(DexSwapView().environmentObject(model), to: destination.deletingLastPathComponent().appendingPathComponent("dex-preview.png"), size: NSSize(width: 650, height: 760))
         model.chainID = 56; model.selectionChanged()
         let usdt = TokenCatalog.all.first { $0.chainID == 56 && $0.symbol == "USDT" }!.token
@@ -102,7 +102,7 @@ import WalletCore
         }, to: destination.deletingLastPathComponent().appendingPathComponent("readme-overview.png"), size: NSSize(width: 1280, height: 1000))
     }
     private static func capture<V: View>(_ root: V, to destination: URL, size: NSSize) throws {
-        let view = NSHostingView(rootView: root.environment(\.locale, WalletLanguage.current.locale).preferredColorScheme(.dark).buttonStyle(SecondaryButton()).disclosureGroupStyle(WalletDisclosureStyle()).frame(width: size.width, height: size.height).background(Color.veilBackground))
+        let view = NSHostingView(rootView: root.environment(\.locale, WalletLanguage.current.locale).preferredColorScheme(.dark).walletControls().frame(width: size.width, height: size.height).background(Color.veilBackground))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .darkAqua); window.contentView = view
         view.layoutSubtreeIfNeeded()

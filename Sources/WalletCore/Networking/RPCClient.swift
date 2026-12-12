@@ -43,7 +43,17 @@ public struct TransactionPreview: Codable, Sendable {
         self.transaction = transaction; self.sender = sender; self.recipient = recipient; self.amount = amount; self.symbol = symbol; self.preparedAt = preparedAt; self.token = token; self.additionalFees = additionalFees; self.purpose = purpose; self.replacement = replacement
     }
     public var totalFeeBudget: BigUInt { transaction.maximumFee + additionalFees.budget }
-    public var isExpired: Bool { Date().timeIntervalSince(preparedAt) > 90 }
+    public var isExpired: Bool {
+        guard (0...90).contains(Date().timeIntervalSince(preparedAt)) else { return true }
+        // A replacement has a fresh inspection window and revalidates the original
+        // calldata on chain. Repricing an ordinary preview cannot renew its quote.
+        guard replacement == nil else { return false }
+        switch purpose {
+        case .swap(let quote): return quote.isExpired
+        case .bridge(let quote, _): return quote.isExpired
+        default: return false
+        }
+    }
 }
 public struct RPCClient: Sendable {
     private let transport: any PrivateRequesting
@@ -54,11 +64,11 @@ public struct RPCClient: Sendable {
         self.transport = transport; self.chain = chain; self.isolation = isolation; self.noncePolicy = noncePolicy
     }
     public func call(_ method: String, params: [JSONValue]) async throws -> JSONValue {
-        let allowed = ["eth_chainId", "eth_getCode", "eth_getBalance", "eth_getTransactionCount", "eth_gasPrice", "eth_estimateGas", "eth_maxPriorityFeePerGas", "eth_getBlockByNumber", "eth_getLogs", "eth_call", "eth_sendRawTransaction", "eth_getTransactionReceipt", "eth_getTransactionByHash"]
-        guard allowed.contains(method), let url = URL(string: chain.rpcURL) else { throw WalletError.invalid(L("message.rpc_method_or_endpoint_is_not_allowed")) }
+        let reads = ["eth_chainId", "eth_getCode", "eth_getBalance", "eth_getTransactionCount", "eth_gasPrice", "eth_estimateGas", "eth_maxPriorityFeePerGas", "eth_getBlockByNumber", "eth_getLogs", "eth_call", "eth_getTransactionReceipt", "eth_getTransactionByHash"]
+        guard reads.contains(method) || method == "eth_sendRawTransaction", let url = URL(string: chain.rpcURL) else { throw WalletError.invalid(L("message.rpc_method_or_endpoint_is_not_allowed")) }
         let id = UUID().uuidString
         let body = JSONValue.object(["jsonrpc": .string("2.0"), "id": .string(id), "method": .string(method), "params": .array(params)])
-        let request = try PrivateRequest(url: url, body: JSONEncoder().encode(body), isolation: isolation)
+        let request = try PrivateRequest(url: url, body: JSONEncoder().encode(body), isolation: isolation, policy: reads.contains(method) ? .read : .single)
         let response = try JSONDecoder().decode(JSONValue.self, from: await transport.execute(request))
         guard response["id"] == .string(id), response["jsonrpc"] == .string("2.0") else { throw WalletError.invalid(L("message.rpc_response_does_not_match")) }
         if let error = response["error"], error != .null {

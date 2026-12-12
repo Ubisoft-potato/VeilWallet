@@ -7,9 +7,9 @@
   <meta name="theme-color" content="#0c0b11">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
-  <meta name="description" content="Veil Wallet is an open-source native macOS wallet for self-custody, multichain assets, and Tor-routed connections.">
+  <meta name="description" content="Veil Wallet is an open-source macOS wallet with local signing and built-in Tor. Track multichain balances, swap on EVM and TRON, and review USDT bridge routes.">
   <meta property="og:title" content="Veil Wallet — Your keys. Your quiet.">
-  <meta property="og:description" content="A native, open-source Mac wallet with local keys and built-in Tor.">
+  <meta property="og:description" content="Track assets across networks, review swaps and bridge USDT from a native Mac wallet with local signing and built-in Tor.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://ubisoft-potato.github.io/VeilWallet/">
   <meta property="og:image" content="https://ubisoft-potato.github.io/VeilWallet/screenshots/overview.png">
@@ -41,11 +41,11 @@
       <div class="hero-copy">
         <p class="kicker"><span class="status-dot" aria-hidden="true"></span> Open source <span aria-hidden="true">/</span> Native macOS</p>
         <h1 id="hero-title">Your keys.<br><span>Your quiet.</span></h1>
-        <p class="lede">A native Mac wallet for self-custody, multichain assets, and connections through Tor.</p>
+        <p class="lede">Track balances across networks, swap tokens and bridge USDT. Veil signs on your Mac and sends requests through Tor.</p>
         <div class="actions">
           <a class="button button-primary" href="https://github.com/Ubisoft-potato/VeilWallet/releases/download/v0.10.9/VeilWallet-0.10.9-macOS-arm64.dmg">
             <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
-            Download for Mac
+            Download v0.10.9
           </a>
           <a class="button button-secondary" href="#features">Explore features <span aria-hidden="true">↓</span></a>
         </div>
@@ -77,17 +77,18 @@
     <section id="features" class="wrap section" aria-labelledby="features-title">
       <div class="section-heading">
         <div>
-          <p class="kicker">01 / Inside Veil</p>
+          <p class="kicker">01 / Inside Veil · Current source</p>
           <h2 id="features-title">See what you hold.<br>Know what you sign.</h2>
         </div>
-        <p>Check balances and USD estimates, move between networks, and review the details before you approve a transaction.</p>
+        <p>Balances refresh in parallel. See which networks have replied, when a balance was last checked and which requests need a retry.</p>
       </div>
 
       <div class="feature-grid">
         <article class="feature">
           <div class="feature-copy">
-            <h3>Find your network</h3>
-            <p>Search by name, symbol, or chain ID. Filter for networks with balances and manage the tokens you want to see.</p>
+            <h3>Find your assets</h3>
+            <p>Group the same asset across networks or narrow the view to one chain. If a node limits requests, check its cooldown and retry only the affected balances.</p>
+            <a class="text-link" href="https://github.com/Ubisoft-potato/VeilWallet/blob/main/Documentation/ASSETS.md">Balance updates and retries ↗</a>
           </div>
           <figure class="feature-figure">
             <img src="screenshots/networks.png" alt="The native network picker with search, network logos, and filters." width="880" height="1120" loading="lazy" decoding="async">
@@ -96,10 +97,31 @@
         <article class="feature">
           <div class="feature-copy">
             <h3>Review each swap</h3>
-            <p>Use supported EVM and TRON exchanges. Check the quote and confirm token approval and the swap separately.</p>
+            <p>Choose a protocol on EVM or TRON, set a slippage limit and review the quote. On TRON, Veil checks required approvals before requesting a fresh price.</p>
+            <a class="text-link" href="https://github.com/Ubisoft-potato/VeilWallet/blob/main/Documentation/DEX.md">Exchanges and approval steps ↗</a>
           </div>
           <figure class="feature-figure">
             <img src="screenshots/swap.png" alt="A native swap form showing the protocol, token amounts, and slippage settings." width="1300" height="1520" loading="lazy" decoding="async">
+          </figure>
+        </article>
+        <article class="feature" id="bridges">
+          <div class="feature-copy">
+            <h3>Bridge USDT</h3>
+            <p>Use Allbridge OFT between Ethereum and TRON, or Stargate V2 between Ethereum and BNB Chain. Check destination delivery separately after the source transaction confirms.</p>
+            <a class="text-link" href="https://github.com/Ubisoft-potato/VeilWallet/blob/main/Documentation/BRIDGES_PRIVACY.md#bridge-routes">Routes and delivery checks ↗</a>
+          </div>
+          <figure class="feature-figure">
+            <img src="screenshots/bridge.png" alt="USDT bridge from Ethereum to TRON with the Allbridge OFT route selected." width="1300" height="1560" loading="lazy" decoding="async">
+          </figure>
+        </article>
+        <article class="feature">
+          <div class="feature-copy">
+            <h3>Inspect a contract</h3>
+            <p>Pick a token or load a contract interface on EVM or TRON. Read balances and allowances with a watch-only wallet. Review each write separately before signing.</p>
+            <a class="text-link" href="https://github.com/Ubisoft-potato/VeilWallet/blob/main/Documentation/CONTRACTS.md">Contract calls and ABI import ↗</a>
+          </div>
+          <figure class="feature-figure">
+            <img src="screenshots/contract.png" alt="Read-only USDC balanceOf form on Base with a typed address field." width="1440" height="1800" loading="lazy" decoding="async">
           </figure>
         </article>
       </div>
@@ -108,7 +130,7 @@
         <div class="transaction-copy">
           <p class="kicker">Transaction history</p>
           <h3>Follow a transaction after you send it.</h3>
-          <p>Check receipts, expand transaction hashes, and find pending transfers in your encrypted local archive.</p>
+          <p>Follow pending transfers and bridge deliveries in your encrypted history. If a node stops responding after broadcast, check the original hash before deciding whether to resend.</p>
           <a class="text-link" href="https://github.com/Ubisoft-potato/VeilWallet/blob/main/Documentation/TRANSACTIONS.md">Transaction management <span aria-hidden="true">↗</span></a>
         </div>
         <figure class="transaction-figure">
@@ -116,7 +138,7 @@
         </figure>
       </article>
       <div class="feature-notes">
-        <p>Product screenshots use offline test data.</p>
+        <p>Screenshots show the current source with offline test data.</p>
         <a class="text-link" href="https://github.com/Ubisoft-potato/VeilWallet/blob/main/Documentation/BRIDGES_PRIVACY.md">Bridge and privacy pool support <span aria-hidden="true">↗</span></a>
       </div>
     </section>
@@ -137,7 +159,7 @@
             <li><span>03</span><strong>Chain node</strong><small>Network endpoint</small></li>
           </ol>
           <p>Tor starts after unlock. Veil passes hostnames through its Tor proxy and blocks network actions whenever Tor is disconnected.</p>
-          <p class="muted">Public transactions and addresses remain visible on-chain.</p>
+          <p class="muted">Nodes can see the addresses you query. Public transfers remain visible on-chain.</p>
         </div>
       </div>
     </section>
@@ -147,7 +169,7 @@
         <div>
           <p class="kicker"><span class="status-dot" aria-hidden="true"></span> v0.10.9 development preview</p>
           <h2 id="install-title">Install Veil Wallet.</h2>
-          <p class="section-lede">Available as a DMG for Apple Silicon Macs running macOS 14 or later.</p>
+          <p class="section-lede">The v0.10.9 DMG runs on Apple Silicon Macs with macOS 14 or later. For the latest interface and features shown above, <a class="text-link" href="https://github.com/Ubisoft-potato/VeilWallet#build-from-source">build from source</a>.</p>
           <div class="actions">
             <a class="button button-primary" href="https://github.com/Ubisoft-potato/VeilWallet/releases/download/v0.10.9/VeilWallet-0.10.9-macOS-arm64.dmg">Download DMG <span aria-hidden="true">↓</span></a>
             <a class="text-link" href="https://github.com/Ubisoft-potato/VeilWallet/releases">All releases <span aria-hidden="true">↗</span></a>
@@ -160,7 +182,7 @@
             <li><a href="https://github.com/Ubisoft-potato/VeilWallet#install-a-verified-dmg">Verify the download</a>, open the DMG, and drag Veil Wallet into Applications.</li>
             <li>Launch Veil Wallet and create or unlock your local vault.</li>
           </ol>
-          <p class="muted">Ad-hoc signed, unnotarized development build.</p>
+          <p class="muted">Ad-hoc signed development build. No Apple notarization or independent security audit.</p>
         </div>
       </div>
     </section>

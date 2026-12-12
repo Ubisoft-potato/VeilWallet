@@ -96,7 +96,11 @@ public extension NativeTransferClient {
                     if let data = contracts[0]["parameter"]?["value"]?["data"]?.string, data.lowercased().hasPrefix("095ea7b3"), output.count == 32, output.allSatisfy({ $0 == 0 }) { succeeded = false }
                 }
             }
-            var result = TransactionObservation(succeeded ? .confirmed : .failed, detail: L("message.the_tron_solidity_node_returned_an_execution_receipt"))
+            var detail = L("message.the_tron_solidity_node_returned_an_execution_receipt")
+            if !succeeded, type == "TriggerSmartContract", case .array(let outputs) = confirmed["contractResult"], outputs.count == 1,
+               let encoded = outputs[0].string, let returned = try? Data(strictHex: encoded),
+               returned == Data(Data("TransactionDeadlinePassed()".utf8).keccak256.prefix(4)) { detail = L("tron.deadline_failure") }
+            var result = TransactionObservation(succeeded ? .confirmed : .failed, detail: detail)
             result.executionSucceeded = succeeded; result.blockNumber = String(try integer(confirmed["blockNumber"]))
             if let fee = confirmed["fee"] { result.executionFee = String(try integer(fee)) }; return result
         case .cosmos:

@@ -30,6 +30,7 @@ import WalletCore
         output("PASS: Tor exit verified (IP deliberately omitted)")
         try await RPCClient(transport: TorTransport(gate: gate), chain: Chain.defaults[0], isolation: UUID().uuidString).verifyChain()
         output("PASS: default EVM chain ID verified over Tor")
+        if let index = CommandLine.arguments.firstIndex(of: "--tron-transaction"), CommandLine.arguments.count > index + 1 { try await TronFailureProbe.run(gate: gate, transactionID: CommandLine.arguments[index + 1]) }
         if CommandLine.arguments.contains("--networks") || CommandLine.arguments.contains("--litecoin") {
             let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
             let accounts = try MultichainCrypto.deriveAccounts(phrase: phrase)
@@ -58,6 +59,12 @@ import WalletCore
             try await EVMProbe.run(gate: gate)
         }
         if CommandLine.arguments.contains("--contracts") { try await ContractProbe.run(gate: gate) }
+        if CommandLine.arguments.contains("--abi-providers") { try await ABIProviderProbe.run(gate: gate) }
+        if CommandLine.arguments.contains("--abi-fallback") { try await ABIFallbackProbe.run(gate: gate) }
+        if CommandLine.arguments.contains("--tron-preparation") { try await TronPreparationProbe.run(gate: gate) }
+        if CommandLine.arguments.contains("--contract-interfaces") || CommandLine.arguments.contains("--tron-contract-interface") { try await ContractInterfaceProbe.run(gate: gate, tronOnly: CommandLine.arguments.contains("--tron-contract-interface")) }
+        if CommandLine.arguments.contains("--bitcoin-providers") { try await PortfolioProbe.bitcoin(gate: gate) }
+        if CommandLine.arguments.contains("--parallel-balances") { try await PortfolioProbe.parallel(gate: gate) }
         if CommandLine.arguments.contains("--asset-probe") { try await PortfolioProbe.run(gate: gate) }
         if CommandLine.arguments.contains("--market-probe") { try await MarketPriceProbe.run(gate: gate) }
         if CommandLine.arguments.contains("--transactions") { try await TransactionProbe.run(gate: gate) }

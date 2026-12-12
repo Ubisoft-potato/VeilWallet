@@ -47,6 +47,17 @@ private struct ManagementRPC: PrivateRequesting {
 }
 struct TransactionManagementTests {
     let chain = Chain.defaults.first { $0.id == 1 }!
+    @Test func refreshPrioritizesPendingGroupsOverNewerHistoryAndSkipsDiscarded() throws {
+        let (pending, _) = try managedFixture()
+        let (replacement, _) = try managedFixture(groupID: pending.id, action: .speedUp)
+        let (discarded, _) = try managedFixture(phase: .discarded)
+        var history = [Activity]()
+        for n in 1...55 { history.append(try managedFixture(nonce: BigUInt(n), phase: .confirmed).0) }
+        let all = [discarded] + history + [replacement, pending]
+        let batch = TransactionRefresh.batch(all, pendingOnly: false)
+        #expect(batch.count == 50 && batch.first?.id == replacement.id)
+        #expect(TransactionRefresh.batch(all, pendingOnly: true).map(\.id) == [replacement.id])
+    }
     @Test func nonceQueueReservesInvisibleTransactionsAndDetectsGaps() throws {
         let (zero, _) = try managedFixture(nonce: 0), (one, _) = try managedFixture(nonce: 1), (two, _) = try managedFixture(nonce: 2)
         let sender = zero.transaction!.sender

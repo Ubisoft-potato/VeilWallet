@@ -12,7 +12,7 @@ extension BridgeClient {
         _ = try BridgeEndpoint.word(recipient, networkID: destination.networkID)
         let units = try Ethereum.parseUnits(amount, decimals: source.decimals)
         guard units > 0, units.bitWidth <= 128 else { throw WalletError.invalid(L("message.invalid_bridge_amount")) }
-        let reads = BridgeReadSession(from), remoteReads = BridgeReadSession(to)
+        let reads = ContractReadSession(from), remoteReads = ContractReadSession(to)
         async let sourceState = Self.verify(source, destination: destination, endpoint: reads)
         async let targetState = Self.verify(destination, destination: source, endpoint: remoteReads)
         let (state, remote) = try await (sourceState, targetState)
@@ -70,7 +70,7 @@ extension BridgeClient {
         case .tron(let client): return .tron(try await client.prepare(sender: quote.sender, invocation: Self.tronInvocation(quote), bridge: quote))
         }
     }
-    static func verify(_ deployment: BridgeDeployment, destination: BridgeDeployment, endpoint: BridgeReadSession) async throws -> (oft: String, admin: UInt32) {
+    static func verify(_ deployment: BridgeDeployment, destination: BridgeDeployment, endpoint: ContractReadSession) async throws -> (oft: String, admin: UInt32) {
         guard BridgeCatalog.find(deployment.id) == deployment, endpoint.chain.id == deployment.networkID, endpoint.chain.isTestnet == deployment.isTestnet else { throw WalletError.invalid(L("message.bridge_deployment_is_not_pinned")) }
         guard try await endpoint.uint(deployment.tokenAddress, "decimals()") == BigUInt(deployment.decimals) else { throw WalletError.invalid(L("message.bridge_token_decimals_differ_from_the_pinned_catalog")) }
         if deployment.bridgeProtocol == .stargateV2 {
@@ -93,7 +93,7 @@ extension BridgeClient {
     }
     static func revalidate(_ quote: BridgeQuote, sender: String, endpoint: BridgeEndpoint) async throws {
         try validateIntent(quote, sender: sender, chain: endpoint.chain)
-        let reads = BridgeReadSession(endpoint)
+        let reads = ContractReadSession(endpoint)
         let state = try await verify(quote.source, destination: quote.destination, endpoint: reads)
         guard BridgeEndpoint.same(state.oft, quote.sourceOFT, chain: endpoint.chain), state.admin == quote.adminFeeBP else { throw WalletError.invalid(L("message.bridge_fees_or_the_oft_route_changed_get_a_fresh")) }
         let token = try quote.source.token

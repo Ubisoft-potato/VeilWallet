@@ -7,9 +7,11 @@ public struct TronInvocation: Codable, Equatable, Sendable {
     public let arguments: [String]
     public let callValue: BigUInt
     public let data: Data
-    public init(contract: String, signature: String, arguments: [String], callValue: BigUInt = 0) throws {
+    public let allowsEmptyResult: Bool?
+    public init(contract: String, signature: String, arguments: [String], callValue: BigUInt = 0, allowsEmptyResult: Bool = false) throws {
         guard TronAddress.validate(contract), callValue.bitWidth <= 63 else { throw WalletError.invalid(L("message.invalid_tron_contract_or_attached_trx")) }
         self.contract = contract; self.signature = signature; self.arguments = arguments; self.callValue = callValue
+        self.allowsEmptyResult = allowsEmptyResult ? true : nil
         data = try ContractABI.encode(signature: signature, arguments: arguments)
     }
 }
@@ -40,13 +42,22 @@ public struct TronContractClient: Sendable {
         try await verifyChain(); try await verifyCode(call.contract)
         return try await simulate(call, sender: sender ?? call.contract).output
     }
+    public func contractInterface(contract: String) async throws -> ContractInterface {
+        try await verifyChain(); try await verifyCode(contract)
+        let result = try await native.rest("wallet/getcontract", body: .object(["value": .string(contract), "visible": .bool(true)]))
+        if let reported = result["contract_address"]?.string {
+            guard try TronAddress.fromRPC(reported) == contract else { throw WalletError.invalid(L("contract.abi_identity_mismatch")) }
+        }
+        guard result["Error"] == nil, result["error"] == nil, let abi = result["abi"] else { throw WalletError.invalid(L("contract.abi_unavailable")) }
+        return try ContractInterface(data: JSONEncoder().encode(abi))
+    }
     func simulate(_ call: TronInvocation, sender: String) async throws -> (output: Data, energy: BigUInt) {
         guard TronAddress.validate(sender) else { throw WalletError.invalid(L("message.invalid_tron_caller_account")) }
         let result = try await native.rest("wallet/triggerconstantcontract", body: .object(["owner_address": .string(sender), "contract_address": .string(call.contract), "data": .string(call.data.hexString), "call_value": .unsigned(UInt64(call.callValue)), "visible": .bool(true)]))
         guard result["result"]?["result"] == .bool(true), case .array(let values) = result["constant_result"] else { throw WalletError.invalid(L("message.the_tron_contract_call_simulation_failed_signing_was_blocked")) }
         let encoded: String
         if values.count == 1, let value = values[0].string { encoded = value }
-        else if values.isEmpty, ["execute(bytes,bytes[],uint256)", "approve(address,address,uint160,uint48)", BridgeClient.oftBridgeSignature].contains(call.signature) { encoded = "" }
+        else if values.isEmpty, call.allowsEmptyResult == true || ["execute(bytes,bytes[],uint256)", "approve(address,address,uint160,uint48)", BridgeClient.oftBridgeSignature].contains(call.signature) { encoded = "" }
         else { throw WalletError.invalid(L("message.the_tron_contract_result_does_not_match_the_supported_interface")) }
         // Constant-call responses may serialize proto3's default SUCESS/DEFAULT as [{}].
         // Explicit failures must still win over the top-level API success flag.
@@ -71,7 +82,8 @@ public struct TronContractClient: Sendable {
         guard simulation.energy > 0, limit > 0, limit <= params.maxLimit, limit <= 15_000_000_000 else { throw WalletError.invalid(L("message.the_tron_energy_fee_limit_exceeds_the_node_s_permitted")) }
         let block = try await head()
         var payload = NativeTransferPayload(); payload.from = sender; payload.to = invocation.contract; payload.amount = String(invocation.callValue)
-        payload.refBytes = block.refBytes; payload.refHash = block.refHash; payload.timestamp = String(block.timestamp); payload.expiration = String(block.timestamp + 180_000)
+        payload.refBytes = block.refBytes; payload.refHash = block.refHash; payload.timestamp = String(block.timestamp)
+        payload.expiration = String(try swap.map { try TronSwapTiming.expiration(blockTimestamp: block.timestamp, deadline: $0.deadline) } ?? block.timestamp + 180_000)
         payload.contractData = invocation.data.hexString; payload.feeLimit = String(limit)
         let profile = AccountProfile.find("tron")!
         guard let unsigned = try native.build(payload, profile: profile).unsigned else { throw WalletError.invalid(L("message.failed_to_build_the_offline_tron_contract_transaction")) }
@@ -79,9 +91,12 @@ public struct TronContractClient: Sendable {
         let budget = limit + bandwidth
         try await checkBalance(sender, required: invocation.callValue + budget)
         let details = [L("message.contract_7dd8b6f7") + invocation.contract, L("message.function_31a5b16a") + invocation.signature, L("message.energy_simulation") + String(simulation.energy) + "；fee_limit：" + Ethereum.formatUnits(limit, decimals: 6, precision: 6) + " TRX", L("message.the_fee_budget_includes_a_50_energy_buffer_and_worst"), L("message.uses_tapos_and_a_180_second_on_chain_lifetime_simulation")]
-        return NativeTransferPlan(chainID: chain.id, profileID: profile.id, family: .tron, sender: sender, recipient: invocation.contract, amount: invocation.callValue, feeBudget: budget, preparedAt: Date(), details: details, payload: payload, unsigned: unsigned, contract: invocation, swap: swap, bridge: bridge)
+        let plan = NativeTransferPlan(chainID: chain.id, profileID: profile.id, family: .tron, sender: sender, recipient: invocation.contract, amount: invocation.callValue, feeBudget: budget, preparedAt: Date(), details: details, payload: payload, unsigned: unsigned, contract: invocation, swap: swap, bridge: bridge)
+        try plan.validateTronSwapTiming()
+        return plan
     }
     func revalidate(_ plan: NativeTransferPlan) async throws {
+        try plan.validateTronSwapTiming()
         guard !plan.isExpired, plan.chainID == chain.id, let call = plan.contract, plan.payload.contractData == call.data.hexString, plan.payload.to == call.contract, plan.payload.amount == String(call.callValue), plan.amount == call.callValue else { throw WalletError.invalid(L("message.the_tron_contract_preview_does_not_match_the_signing_data")) }
         try await verifyChain(); try await verifyCode(call.contract); try await verifyOwner(plan.sender)
         if let quote = plan.swap { try await TronDexClient(client: self).revalidate(quote, sender: plan.sender) }
@@ -97,6 +112,7 @@ public struct TronContractClient: Sendable {
         let bandwidth = BigUInt(try Data(strictHex: plan.unsigned).count + 160) * params.bandwidthPrice * 120 / 100
         guard limit + bandwidth <= plan.feeBudget else { throw WalletError.invalid(L("message.tron_bandwidth_fees_exceed_the_preview_budget")) }
         try await checkBalance(plan.sender, required: plan.amount + plan.feeBudget)
+        try plan.validateTronSwapTiming()
     }
     private func checkBalance(_ sender: String, required: BigUInt) async throws {
         let account = WalletAccount(profileID: "tron", address: sender)

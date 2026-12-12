@@ -19,7 +19,7 @@ extension EVMVenueClient {
         if venue.protocol == .curveETH { return Self.curveNative }
         if venue.protocol == .uniswapV4 {
             guard let quoter = venue.quoter, let manager = venue.factory else { throw WalletError.invalid(L("message.v4_deployment_missing")) }
-            let actual = try ContractABI.address(await rpc.readContract(ContractInvocation(contract: quoter, signature: "poolManager()", arguments: [])))
+            let actual = try ContractABI.address(await readContract(ContractInvocation(contract: quoter, signature: "poolManager()", arguments: [])))
             guard actual.lowercased() == manager.lowercased() else { throw WalletError.invalid(L("message.v4_poolmanager_differs_from_the_pinned_deployment")) }
             try await code(Self.permit2); return Self.zero
         }
@@ -28,9 +28,9 @@ extension EVMVenueClient {
         // Its constructor's Vault is immutable and embedded in the runtime code.
         let runtime = try await runtimeCode(venue.router)
         guard runtime.range(of: try Data(strictHex: vault)) != nil else { throw WalletError.invalid(L("message.the_balancer_router_s_pinned_vault_differs_from_its_runtime")) }
-        let permit = try ContractABI.address(await rpc.readContract(ContractInvocation(contract: venue.router, signature: "getPermit2()", arguments: [])))
+        let permit = try ContractABI.address(await readContract(ContractInvocation(contract: venue.router, signature: "getPermit2()", arguments: [])))
         guard permit.lowercased() == Self.permit2 else { throw WalletError.invalid(L("message.balancer_permit2_deployment_does_not_match")) }
-        return try ContractABI.address(await rpc.readContract(ContractInvocation(contract: venue.router, signature: "getWeth()", arguments: [])))
+        return try ContractABI.address(await readContract(ContractInvocation(contract: venue.router, signature: "getWeth()", arguments: [])))
     }
     func permitAllowance(_ quote: DexQuote, sender: String) async throws -> Bool {
         guard let token = quote.input else { return true }
@@ -38,37 +38,37 @@ extension EVMVenueClient {
         return allowance.amount >= quote.amountIn && allowance.expiration >= quote.deadline
     }
     func permitAllowance(token: String, spender: String, sender: String) async throws -> (amount: BigUInt, expiration: BigUInt) {
-        let result = try await rpc.readContract(ContractInvocation(contract: Self.permit2, signature: "allowance(address,address,address)", arguments: [sender, token, spender]))
+        let result = try await readContract(ContractInvocation(contract: Self.permit2, signature: "allowance(address,address,address)", arguments: [sender, token, spender]))
         let fields = try ContractABI.uintWords(result, count: 3)
         guard fields[0].bitWidth <= 160, fields[1].bitWidth <= 48, fields[2].bitWidth <= 48 else { throw WalletError.invalid(L("message.invalid_permit2_allowance_result")) }
         return (fields[0], fields[1])
     }
     func quoteLB(_ venue: DexVenue, path: [String], amount: BigUInt, binStep: UInt32) async throws -> BigUInt {
         guard let factory = venue.factory, path.count == 2, binStep > 0, binStep <= 65535 else { throw WalletError.invalid(L("message.invalid_lb_bin_step")) }
-        let pairInfo = try await rpc.readContract(ContractInvocation(contract: factory, signature: "getLBPairInformation(address,address,uint256)", arguments: [path[0], path[1], String(binStep)]))
+        let pairInfo = try await readContract(ContractInvocation(contract: factory, signature: "getLBPairInformation(address,address,uint256)", arguments: [path[0], path[1], String(binStep)]))
         let fields = try ContractABI.uintWords(pairInfo, count: 4)
         guard fields[0] == BigUInt(binStep), fields[3] == 0 else { throw WalletError.invalid(L("message.the_lb_pair_is_disabled_or_excluded_from_routing")) }
         let pair = try ContractABI.address(Data(pairInfo[32..<64]))
-        let tokenX = try ContractABI.address(await rpc.readContract(ContractInvocation(contract: pair, signature: "getTokenX()", arguments: [])))
-        let result = try await rpc.readContract(ContractInvocation(contract: venue.router, signature: "getSwapOut(address,uint128,bool)", arguments: [pair, String(amount), tokenX.lowercased() == path[0].lowercased() ? "true" : "false"]))
+        let tokenX = try ContractABI.address(await readContract(ContractInvocation(contract: pair, signature: "getTokenX()", arguments: [])))
+        let result = try await readContract(ContractInvocation(contract: venue.router, signature: "getSwapOut(address,uint128,bool)", arguments: [pair, String(amount), tokenX.lowercased() == path[0].lowercased() ? "true" : "false"]))
         let values = try ContractABI.uintWords(result, count: 3)
         guard values.allSatisfy({ $0.bitWidth <= 128 }), values[0] == 0, values[1] > 0 else { throw WalletError.invalid(L("message.lb_liquidity_cannot_fill_the_complete_input_amount")) }; return values[1]
     }
     func quoteCurve(_ venue: DexVenue, path: [String], amount: BigUInt) async throws -> (amount: BigUInt, indices: String) {
         let count = venue.protocol == .curveETH ? 2 : 3
         var coins: [String] = []
-        for i in 0..<count { coins.append(try ContractABI.address(await rpc.readContract(ContractInvocation(contract: venue.router, signature: "coins(uint256)", arguments: [String(i)])))) }
+        for i in 0..<count { coins.append(try ContractABI.address(await readContract(ContractInvocation(contract: venue.router, signature: "coins(uint256)", arguments: [String(i)])))) }
         guard let i = coins.firstIndex(where: { $0.lowercased() == path[0].lowercased() }), let j = coins.firstIndex(where: { $0.lowercased() == path[1].lowercased() }), i != j else { throw WalletError.invalid(L("message.the_asset_is_not_a_coin_in_this_curve_pool")) }
-        let output = try ContractABI.uint(await rpc.readContract(ContractInvocation(contract: venue.router, signature: "get_dy(int128,int128,uint256)", arguments: [String(i), String(j), String(amount)])))
+        let output = try ContractABI.uint(await readContract(ContractInvocation(contract: venue.router, signature: "get_dy(int128,int128,uint256)", arguments: [String(i), String(j), String(amount)])))
         return (output, String(i) + "," + String(j))
     }
     func verifyBalancerPool(_ venue: DexVenue, pool: String, path: [String]) async throws -> String {
         guard let vault = venue.factory, Ethereum.validateAddress(pool), pool.lowercased() != Self.zero else { throw WalletError.invalid(L("message.invalid_balancer_pool_contract_address")) }
-        let registered = try ContractABI.uint(await rpc.readContract(ContractInvocation(contract: vault, signature: "isPoolRegistered(address)", arguments: [pool])))
-        let initialized = try ContractABI.uint(await rpc.readContract(ContractInvocation(contract: vault, signature: "isPoolInitialized(address)", arguments: [pool])))
+        let registered = try ContractABI.uint(await readContract(ContractInvocation(contract: vault, signature: "isPoolRegistered(address)", arguments: [pool])))
+        let initialized = try ContractABI.uint(await readContract(ContractInvocation(contract: vault, signature: "isPoolInitialized(address)", arguments: [pool])))
         guard registered == 1, initialized == 1 else { throw WalletError.invalid(L("message.the_balancer_pool_is_unregistered_or_uninitialized")) }
-        guard try await ContractABI.uint(rpc.readContract(ContractInvocation(contract: vault, signature: "isPoolPaused(address)", arguments: [pool]))) == 0 else { throw WalletError.invalid(L("dex.balancer_pool_paused")) }
-        let tokens = try ContractABI.addressArray(await rpc.readContract(ContractInvocation(contract: vault, signature: "getPoolTokens(address)", arguments: [pool])))
+        guard try await ContractABI.uint(readContract(ContractInvocation(contract: vault, signature: "isPoolPaused(address)", arguments: [pool]))) == 0 else { throw WalletError.invalid(L("dex.balancer_pool_paused")) }
+        let tokens = try ContractABI.addressArray(await readContract(ContractInvocation(contract: vault, signature: "getPoolTokens(address)", arguments: [pool])))
         guard path.count == 2, path.allSatisfy({ address in tokens.contains { $0.lowercased() == address.lowercased() } }) else { throw WalletError.invalid(L("message.the_asset_is_not_in_this_balancer_pool")) }
         return Ethereum.checksumAddress(pool)
     }
@@ -82,7 +82,7 @@ extension EVMVenueClient {
         guard let quoter = venue.quoter else { throw WalletError.invalid(L("message.v4_quoter_missing")) }
         let key = try v4Key(path, fee: fee), direction = path[0].lowercased() < path[1].lowercased() ? "true" : "false"
         let params = try ContractABI.json([key, direction, String(amount), "0x"])
-        let value = try await rpc.readContract(ContractInvocation(contract: quoter, signature: "quoteExactInputSingle(((address,address,uint24,int24,address),bool,uint128,bytes))", arguments: [params]))
+        let value = try await readContract(ContractInvocation(contract: quoter, signature: "quoteExactInputSingle(((address,address,uint24,int24,address),bool,uint128,bytes))", arguments: [params]))
         return try ContractABI.uintWords(value, count: 2)[0]
     }
     func specialInvocation(_ venue: DexVenue, sender: String, input: Token?, output: Token?, path: [String], amount: BigUInt, minimum: BigUInt, deadline: BigUInt, fee: UInt32, poolID: String?) throws -> ContractInvocation {

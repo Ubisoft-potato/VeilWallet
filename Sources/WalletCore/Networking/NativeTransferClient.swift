@@ -135,18 +135,28 @@ public struct NativeTransferClient: Sendable {
     }
     func rpc(_ method: String, _ params: [JSONValue]) async throws -> JSONValue {
         let id = UUID().uuidString
-        let result = try await rest("", body: .object(["jsonrpc": .string("2.0"), "id": .string(id), "method": .string(method), "params": .array(params)]))
+        let body = JSONValue.object(["jsonrpc": .string("2.0"), "id": .string(id), "method": .string(method), "params": .array(params)])
+        let reads = ["getLatestBlockhash", "getFeeForMessage", "isBlockhashValid", "getSignatureStatuses", "simulateTransaction", "getGenesisHash"]
+        let data = try await raw("", body: JSONEncoder().encode(body), rpcRead: reads.contains(method))
+        let result = try JSONDecoder().decode(JSONValue.self, from: data)
         guard result["id"] == .string(id), result["jsonrpc"] == .string("2.0"), result["error"] == nil || result["error"] == .null, let value = result["result"] else { throw WalletError.rpc(L("message.the_multichain_node_rejected_the_request_or_returned_a_mismatched")) }; return value
     }
     func rest(_ path: String, body: JSONValue? = nil) async throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: await raw(path, body: body.map { try JSONEncoder().encode($0) }))
     }
-    func raw(_ path: String, body: Data? = nil, media: PrivateRequest.MediaType = .json, query: [URLQueryItem] = []) async throws -> Data {
+    func raw(_ path: String, body: Data? = nil, media: PrivateRequest.MediaType = .json, query: [URLQueryItem] = [], rpcRead: Bool = false) async throws -> Data {
         guard chain.configured, var parts = URLComponents(string: chain.rpcURL) else { throw WalletError.invalid(L("message.configure_this_network_s_https_endpoint_first")) }
         if !path.isEmpty { parts.path = parts.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/" + path; if !parts.path.hasPrefix("/") { parts.path = "/" + parts.path } }
         if !query.isEmpty { parts.queryItems = (parts.queryItems ?? []) + query }
         guard let url = parts.url else { throw WalletError.invalid(L("message.invalid_endpoint_address")) }
-        return try await transport.execute(PrivateRequest(url: url, body: body, isolation: isolation, mediaType: media))
+        // Unknown POSTs, signed payloads and all broadcast paths are single-shot.
+        let queries = ["wallet/getaccount", "wallet/getblockbynum", "wallet/getchainparameters",
+                       "wallet/getcontract", "wallet/getcontractinfo", "wallet/getnowblock",
+                       "wallet/triggerconstantcontract", "wallet/gettransactionbyid",
+                       "walletsolidity/getnowblock", "walletsolidity/gettransactionbyid",
+                       "walletsolidity/gettransactioninfobyid", "cosmos/tx/v1beta1/simulate", "transactions/simulate"]
+        let read = body == nil || queries.contains(path) || (path.isEmpty && rpcRead)
+        return try await transport.execute(PrivateRequest(url: url, body: body, isolation: isolation, mediaType: media, policy: read ? .read : .single))
     }
     func integer(_ value: JSONValue?) throws -> BigUInt {
         if case .unsigned(let n) = value { return BigUInt(n) }

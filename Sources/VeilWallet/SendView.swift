@@ -23,17 +23,14 @@ struct SendView: View {
             ScrollView {
             VStack(alignment: .leading, spacing: 18) {
             if let sentHash {
-                Label(model.transactionStatus(hash: sentHash), systemImage: "checkmark.circle.fill").foregroundStyle(Color.veilGreen)
-                Text(sentHash).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                Button(L("message.view_activity")) { model.route = .activity; dismiss() }.buttonStyle(PrimaryButton())
+                SavedTransactionPanel(hash: sentHash)
+                ErrorText(text: error)
             } else {
                 Group {
-                    Picker(L("message.send_assets"), selection: $asset) {
-                        Text(model.chain.symbol + L("message.native_asset")).tag("native")
-                        ForEach(model.tokens) { token in Text(token.symbol + " · " + String(token.contract.prefix(10)) + "…").tag(token.id) }
-                    }
-                    FieldLabel(title: L("message.receiving_address_automatic_ens_resolution_is_unsupported")) { TextField(L("placeholder.evm_address"), text: $recipient).font(.system(size: 12, design: .monospaced)) }
-                    FieldLabel(title: L("message.amount")) { TextField("0.00", text: $amount) }
+                    WalletChoiceField(title: L("message.send_assets"), selection: $asset,
+                                      options: WalletChoice.assets(model.chain, tokens: model.tokens), assetChain: model.chain)
+                    FieldLabel(title: L("message.receiving_address_automatic_ens_resolution_is_unsupported")) { WalletInput(L("placeholder.evm_address"), text: $recipient).font(.system(size: 12, design: .monospaced)) }
+                    TradeAmount(amount: $amount, token: model.tokens.first { $0.id == asset })
                 }.disabled(busy || preview != nil)
                 if let preview {
                     Panel(padding: 16) {
@@ -41,7 +38,7 @@ struct SendView: View {
                             detail(L("message.send"), "\(preview.amount) \(preview.symbol)")
                             detail(L("message.receiving_address"), preview.recipient)
                             if let token = preview.token { detail(L("message.token_contract"), token.contract) }
-                            detail("Chain ID / Nonce", "\(preview.transaction.chainID) / \(preview.transaction.nonce)")
+                            detail(L("field.chain_id_nonce"), "\(preview.transaction.chainID) / \(preview.transaction.nonce)")
                             detail(L("message.gas_limit"), String(preview.transaction.gasLimit))
                             detail(L("message.maximum_execution_fee"), Ethereum.formatUnits(preview.transaction.maximumFee, decimals: model.chain.decimals, precision: 18) + " " + model.chain.symbol)
                             if [.opStack, .mantle, .scroll].contains(model.chain.evmFeeModel) {
@@ -57,28 +54,37 @@ struct SendView: View {
                     }
                     DisclosureGroup(L("message.adjust_fee_rates")) {
                         VStack(alignment: .leading, spacing: 10) {
-                            FieldLabel(title: preview.transaction.mode == .legacy ? L("fee.gas_price") : L("message.maximum_fee_gwei")) { TextField(L("unit.gwei"), text: $maxFee) }
-                            if preview.transaction.mode == .eip1559 { FieldLabel(title: L("message.priority_fee_gwei")) { TextField(L("unit.gwei"), text: $priorityFee) } }
+                            FieldLabel(title: preview.transaction.mode == .legacy ? L("fee.gas_price") : L("message.maximum_fee_gwei")) { WalletInput(L("unit.gwei"), text: $maxFee) }
+                            if preview.transaction.mode == .eip1559 { FieldLabel(title: L("message.priority_fee_gwei")) { WalletInput(L("unit.gwei"), text: $priorityFee) } }
                             Button(L("message.revalidate_fees")) { reprice(preview) }.disabled(busy || !model.ready)
                             Text(L("message.signing_uses_the_validated_preview_above_revalidate_after_editing_the")).font(.system(size: 10)).foregroundStyle(.secondary)
                         }.padding(.top, 8).disabled(busy)
                     }
-                    FieldLabel(title: L("message.vault_password_required_for_every_signature")) { SecureField(L("message.enter_password_to_sign"), text: $password) }.disabled(busy)
-                }
-                ErrorText(text: error)
-                if let notice = model.notice { ErrorText(text: notice) }
-                HStack {
-                    if preview != nil { Button(L("message.edit_transaction")) { preview = nil; password = ""; error = nil }.disabled(busy) }
-                    Spacer()
-                    if busy { ProgressView().controlSize(.small) }
-                    Button(preview == nil ? L("message.estimate_fees_and_preview") : L("message.confirm_sign_and_send")) {
-                        if let preview { send(preview) } else { prepare() }
-                    }.buttonStyle(PrimaryButton()).disabled(busy || !model.ready || (preview != nil && password.isEmpty))
                 }
             }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: 620)
+            }.frame(maxHeight: TradeLayout.height(reserving: 350))
+            if sentHash == nil {
+                ErrorText(text: error)
+                if editedFees { ErrorText(text: L("trade.apply_fees")) }
+                TradeWindow(start: preview?.preparedAt, expired: { preview?.isExpired == true }) { expired in
+                    if preview != nil && !expired {
+                        WalletSecureInput(L("message.enter_password_to_sign"), text: $password).disabled(busy)
+                    }
+                    HStack {
+                        if preview != nil { Button(L("message.edit_transaction")) { preview = nil; password = ""; error = nil }.disabled(busy) }
+                        Spacer()
+                        if busy { ProgressView().controlSize(.small) }
+                        Button(preview == nil || expired ? L("message.estimate_fees_and_preview") : L("message.confirm_sign_and_send")) {
+                            if let preview, !expired { send(preview) } else { password = ""; preview = nil; prepare() }
+                        }.buttonStyle(PrimaryButton()).disabled(busy || !model.ready || recipient.isEmpty || amount.isEmpty || (!expired && preview != nil && (password.isEmpty || editedFees)))
+                    }
+                }
+            }
         }.onDisappear { password = ""; preview = nil }
+    }
+    private var editedFees: Bool {
+        preview?.feesMatch(maximum: maxFee, priority: priorityFee) == false
     }
     private func detail(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -90,6 +96,7 @@ struct SendView: View {
         guard let wallet = model.wallet, let account = model.account, model.chain.isEVM else { return }; busy = true; error = nil
         let client = model.client(); let chainID = model.chainID
         let token = model.tokens.first { $0.id == asset }
+        guard asset == "native" || token != nil else { busy = false; error = L("message.token_network_does_not_match"); return }
         Task {
             defer { busy = false }
             do {
@@ -113,11 +120,19 @@ struct SendView: View {
         }
     }
     private func send(_ preview: TransactionPreview) {
+        guard let walletID = model.walletID else { return }
+        let started = Date(), session = model.epoch
         busy = true; error = nil
         Task {
             defer { busy = false; password = "" }
             do { sentHash = try await model.send(preview: preview, password: password) }
-            catch { self.error = error.localizedDescription; self.preview = nil }
+            catch {
+                self.error = error.localizedDescription
+                do {
+                    sentHash = try await model.savedTransactionHash(matching: preview, walletID: walletID, since: started, operation: session)
+                    if sentHash != nil { self.error = L("message.the_signed_transaction_is_saved_submission_remains_unverified_look_up") + error.localizedDescription }
+                } catch { self.error = L("message.the_local_transaction_archive_could_not_be_verified_check_existing") }
+            }
         }
     }
 }

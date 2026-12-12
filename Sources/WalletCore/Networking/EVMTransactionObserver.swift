@@ -60,9 +60,11 @@ public extension RPCClient {
               activities.allSatisfy({ $0.chainID == chain.id && $0.transaction?.groupID == group && $0.transaction?.sequence == activities[0].transaction?.sequence && $0.transaction?.sender.lowercased() == activities[0].transaction?.sender.lowercased() }) else { throw WalletError.invalid(L("message.invalid_or_oversized_transaction_group")) }
         var observations: [UUID: TransactionObservation] = [:]
         for activity in activities { try Task.checkCancellation(); observations[activity.id] = try await observe(activity: activity) }
-        let winners = activities.filter { observations[$0.id]?.phase == .confirmed || observations[$0.id]?.phase == .failed }
-        guard winners.count <= 1 else { throw WalletError.invalid(L("message.multiple_confirmed_receipts_share_one_nonce_the_node_view_conflicts")) }
-        if let winner = winners.first, let outcome = observations[winner.id] {
+        // Even below threshold, two mined attempts with the same nonce
+        // indicate conflicting node views. Never release reservations on that basis.
+        let mined = activities.filter { observations[$0.id]?.executionSucceeded != nil }
+        guard mined.count <= 1 else { throw WalletError.invalid(L("message.multiple_confirmed_receipts_share_one_nonce_the_node_view_conflicts")) }
+        if let winner = mined.first, let outcome = observations[winner.id], outcome.phase.isFinal {
             for activity in activities {
                 if activity.id == winner.id {
                     if winner.transaction?.action == .cancel, outcome.executionSucceeded == true { observations[activity.id]?.phase = .cancelled }

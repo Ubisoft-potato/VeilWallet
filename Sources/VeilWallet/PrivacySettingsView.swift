@@ -89,34 +89,51 @@ struct SettingsView: View {
                         Pill(text: model.chain.family == .monero ? "V3 ONION / TOR" : "HTTPS / TOR")
                         Text(model.chain.family == .monero ? L("message.xmr_accepts_complete_v3_onion_node_addresses_only_the_official") : L("message.public_nodes_see_queried_addresses_and_may_rate_limit_or")).font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(5)
                         HStack {
-                            TextField(model.chain.family == .monero ? L("message.http_full_v3_address_onion_18081") : "https://rpc.example.com", text: $rpc).textFieldStyle(.roundedBorder)
+                            WalletInput(model.chain.family == .monero ? L("message.http_full_v3_address_onion_18081") : "https://rpc.example.com", text: $rpc)
                             Button(L("message.save_endpoint")) { saveRPC() }.disabled(model.busy)
+                        }
+                        if model.chain.balanceNetwork.rpcURL != model.chain.rpcURL,
+                           let host = URL(string: model.chain.balanceNetwork.rpcURL)?.host {
+                            Text(L("balance.provider_active", host)).font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        if NativeBalanceClient.supportsProbe(model.chain) {
+                            HStack {
+                                if model.chainID == 1, model.chain.isEVM, !model.chain.isTestnet {
+                                    Button(L("network.fill_publicnode")) { rpc = EVMNetworkSupport.ethereumPublicNode }
+                                        .disabled(rpc == EVMNetworkSupport.ethereumPublicNode)
+                                } else if let preset = Chain.defaults.first(where: { $0.id == model.chainID }) {
+                                    Button(L("network.fill_default")) { rpc = preset.rpcURL }.disabled(rpc == preset.rpcURL)
+                                }
+                                if rpc != model.chain.rpcURL {
+                                    Button(L("network.undo_endpoint")) { rpc = model.chain.rpcURL }
+                                }
+                            }.controlSize(.small).disabled(model.busy)
+                            EndpointCheck(chain: model.chain, endpoint: rpc)
                         }
                         }
                     } label: { Label(L("message.current_endpoint") + model.chain.name, systemImage: "network") }
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 14) {
                         HStack {
-                            FieldLabel(title: L("message.name")) { TextField(L("message.custom_network"), text: $customName) }
-                            FieldLabel(title: L("field.chain_id")) { TextField(L("message.decimal"), text: $customID) }
-                            FieldLabel(title: L("message.native_symbol")) { TextField(L("placeholder.native_symbol"), text: $customSymbol) }
+                            FieldLabel(title: L("message.name")) { WalletInput(L("message.custom_network"), text: $customName) }
+                            FieldLabel(title: L("field.chain_id")) { WalletInput(L("message.decimal"), text: $customID) }
+                            FieldLabel(title: L("message.native_symbol")) { WalletInput(L("placeholder.native_symbol"), text: $customSymbol) }
                         }
-                        FieldLabel(title: L("field.https_rpc")) { TextField(L("placeholder.rpc"), text: $customURL) }
+                        FieldLabel(title: L("field.https_rpc")) { WalletInput(L("placeholder.rpc"), text: $customURL) }
                         Button(L("message.add_network")) { addChain() }.disabled(model.busy)
                         }
                     } label: { Label(L("message.add_a_custom_evm_network"), systemImage: "plus.circle") }
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 14) {
                         Text(L("message.use_bridges_when_direct_tor_connections_fail_enter_one_obfs4")).font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(5)
-                        TextEditor(text: $model.bridges).font(.system(size: 11, design: .monospaced)).frame(height: 80).scrollContentBackground(.hidden)
-                            .padding(8).background(Color.veilBackground, in: RoundedRectangle(cornerRadius: 8))
+                        WalletEditor(text: $model.bridges).font(.system(size: 11, design: .monospaced)).frame(height: 96)
                         Button(L("message.reconnect_using_bridges")) { model.restartTor() }.disabled(model.busy)
                         }
                     } label: { Label(L("message.tor_bridges_obfs4"), systemImage: "point.3.connected.trianglepath.dotted") }
                 }
             }
             if let message { Text(message).font(.system(size: 12)).foregroundStyle(Color.veilGreen) }
-        }.onAppear { rpc = model.chain.rpcURL }.onChange(of: model.chainID) { _, _ in rpc = model.chain.rpcURL; message = nil }
+        }.onAppear { rpc = model.chain.rpcURL }.onChange(of: rpc) { _, _ in message = nil }.onChange(of: model.chainID) { _, _ in rpc = model.chain.rpcURL; message = nil }
     }
     private func saveRPC() {
         do {
@@ -124,10 +141,23 @@ struct SettingsView: View {
             if model.chain.family == .monero { _ = try MoneroNode.validate(rpc); model.monero.stop() }
             else { try PrivateRequest.validate(url) }
             guard let i = model.local.chains.firstIndex(where: { $0.id == model.chainID }) else { return }
-            let old = model.local.chains[i].rpcURL; model.local.chains[i].rpcURL = rpc
+            let old = model.local.chains[i], session = model.epoch
+            var selected = old
+            selected.selectRPC(rpc)
+            model.local.chains[i] = selected
+            model.busy = true
             Task {
-                do { try await model.saveLocal(); model.selectionChanged(); message = L("message.endpoint_saved_locally") }
-                catch { model.local.chains[i].rpcURL = old; model.error = error.localizedDescription }
+                defer { if session == model.epoch { model.busy = false } }
+                do {
+                    try await model.saveLocal()
+                    guard session == model.epoch, model.chainID == selected.id else { return }
+                    model.selectionChanged()
+                    message = L("message.endpoint_saved_locally")
+                } catch {
+                    guard session == model.epoch, let index = model.local.chains.firstIndex(of: selected) else { return }
+                    model.local.chains[index] = old
+                    model.error = error.localizedDescription
+                }
             }
         } catch { model.error = error.localizedDescription }
     }
@@ -157,7 +187,7 @@ struct DiscoverView: View {
                     Text(L("message.native_support_for_common_evm_dex_protocols_and_tron_sun"))
                         .font(.system(size: 13)).foregroundStyle(.secondary).lineSpacing(6)
                     HStack {
-                        Button(L("message.contract_call")) { model.sheet = .contract }.disabled(!model.ready || !model.chain.isEVM)
+                        Button(L("message.contract_call")) { model.sheet = .contract }.disabled(model.busy || (!model.chain.isEVM && model.chain.family != .tron))
                         Button(L("message.dex_swap")) { model.sheet = .swap }.disabled(!model.ready || (model.chain.family != .tron && DexCatalog.on(model.chainID).isEmpty) || model.wallet?.canSign != true)
                     }
                 }
@@ -177,6 +207,61 @@ struct DiscoverView: View {
             VStack(alignment: .leading, spacing: 13) {
                 HStack { Image(systemName: icon).foregroundStyle(Color.veilAccent); Text(title).font(.system(size: 15, weight: .medium)); Spacer(); Pill(text: L("message.planned"), color: .secondary) }
                 Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(5).frame(minHeight: 50, alignment: .top)
+            }
+        }
+    }
+}
+
+/// Checks the draft endpoint without persisting it or using a wallet address.
+struct EndpointCheck: View {
+    let chain: Chain
+    @EnvironmentObject private var model: AppModel
+    let endpoint: String
+    var cooling = false
+    @ViewState private var task: Task<Void, Never>?
+    @ViewState private var result: String?
+    @ViewState private var failure: String?
+
+    var body: some View {
+        HStack {
+            if task != nil {
+                ProgressView().controlSize(.small)
+                Button(L("message.cancel_request")) { reset() }
+            } else {
+                Button(L("network.test")) { check() }
+                    .disabled(!model.networkSessionReady || cooling || endpoint.isEmpty)
+            }
+            if let failure { Text(failure).foregroundStyle(.orange) }
+            else if let result { Text(result).foregroundStyle(Color.veilGreen) }
+            else { Text(L("network.test_detail")).foregroundStyle(.secondary) }
+        }.font(.system(size: 12))
+        .onChange(of: endpoint) { _, _ in reset() }
+        .onChange(of: chain) { _, _ in reset() }
+        .onChange(of: model.networkSessionReady) { _, _ in reset() }
+        .onChange(of: model.epoch) { _, _ in reset() }
+        .onDisappear { reset() }
+    }
+    private func reset() { task?.cancel(); task = nil; result = nil; failure = nil }
+    private func check() {
+        reset()
+        var draft = chain
+        draft.rpcURL = endpoint
+        let gate = model.gate, session = model.epoch
+        task = Task {
+            defer { if !Task.isCancelled { task = nil } }
+            let start = ContinuousClock.now
+            do {
+                let transport = TorTransport(gate: gate), isolation = UUID().uuidString
+                if draft.isEVM {
+                    try await RPCClient(transport: transport, chain: draft, isolation: isolation).verifyChain()
+                } else {
+                    try await NativeBalanceClient(transport: transport, chain: draft, isolation: isolation).verifyNetworkIdentity()
+                }
+                guard !Task.isCancelled, model.networkSessionReady, model.epoch == session else { return }
+                let elapsed = start.duration(to: .now).components
+                result = L("network.verified", draft.name, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+            } catch {
+                if !Task.isCancelled, model.epoch == session { failure = error.localizedDescription }
             }
         }
     }

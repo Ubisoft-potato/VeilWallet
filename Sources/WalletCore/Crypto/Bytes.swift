@@ -10,6 +10,7 @@ public enum WalletError: Error, LocalizedError, Equatable {
     case networkBlocked
     case transport(Int)
     case http(Int)
+    case rateLimited(Int)
     case rpc(String)
     case rpcRejected(Int)
     case vaultAuthentication
@@ -19,6 +20,8 @@ public enum WalletError: Error, LocalizedError, Equatable {
         case .locked: return L("message.wallet_is_locked")
         case .networkBlocked: return L("message.tor_is_not_ready_network_requests_are_blocked")
         case .transport(let code): return L("message.tor_request_failed_0_no_direct_fallback_was_used", code)
+        case .rateLimited(let seconds): return L("network.cooldown", seconds)
+        case .http(429): return L("message.http_rate_limited")
         case .http(let code): return L("message.request_through_tor_failed_http_0", code)
         case .rpc(let text): return L("message.node_returned_an_error_0", text)
         case .rpcRejected(let code): return L("message.node_rejected_the_rpc_request_0_check_the_endpoint_or", code)

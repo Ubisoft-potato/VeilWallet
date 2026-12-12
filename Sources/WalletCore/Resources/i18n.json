@@ -3260,7 +3260,9 @@
     "；兑换尚未发送，请稍后再核实。": "message.the_swap_has_not_been_sent_verify_again_later",
     "；单价：": "message.unit_price_66112a3d",
     "；本次兑换尚未发送。": "message.this_swap_has_not_been_sent",
-    "；等待固化执行成功，兑换尚未发送。": "message.waiting_for_solidified_execution_success_the_swap_has_not_been"
+    "；等待固化执行成功，兑换尚未发送。": "message.waiting_for_solidified_execution_success_the_swap_has_not_been",
+    "The contract execution deadline passed and this transaction reverted. Refresh the quote before preparing another swap.": "tron.deadline_failure",
+    "合约执行截止时间已过，此交易已回滚。请刷新报价后重新预览兑换。": "tron.deadline_failure"
   },
   "defaultLanguage": "en",
   "languages": [

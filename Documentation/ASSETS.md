@@ -2,11 +2,25 @@
 
 Wallet preferences are encrypted in local.sealed. Language is the exception: a non-sensitive app-local UserDefaults choice available before unlock and applied immediately. English is the default.
 
+## Editing and selection
+
+Asset menus match names, symbols and contract addresses. A selection uses the full token ID. The amount and transaction recipient update immediately. Long list filters wait 100 ms for typing to settle and clear immediately. Token validation runs when the bundled catalog is decoded. Plans are reused only with the same wallet, account selection, chains, scope and custom tokens. The in-memory balance index still requires a matching address, endpoint, token ID and precision. Locking clears both indexes.
+
+If the Sui endpoint fails, the asset panel accepts a trusted mainnet GraphQL endpoint. The wallet verifies chain identity over Tor before saving it and refreshing the selected wallet. No compatibility JSON-RPC endpoint is selected automatically.
+
 ## Locking and updates
 
 Idle lock defaults to 30 minutes, with 1/5/10/15/30/60/120-minute choices. Switching apps does not lock immediately. Sleep, manual lock and exit stop Tor/runtimes. ContinuousClock prevents wall-clock changes from extending a session. Background queries do not reset the timer; backup/note views hide secrets when focus leaves.
 
-Automatic asset updates default to five minutes; choose 1/5/10/15 minutes or disable them. Requests require unlock and Tor bootstrap. Default scope: 16 popular EVM networks, compatible configured native networks and the selected network. Current-network/all-configured-network modes are available. Only the selected wallet is queried, at most three tasks concurrently.
+Automatic asset updates default to five minutes; choose 1/5/10/15 minutes or disable them. Requests require unlock and Tor bootstrap. Default scope: 16 popular EVM networks, compatible configured native networks and the selected network. Current-network/all-configured-network modes are available. Only the selected wallet is queried. A refresh runs up to eight concurrent tasks, at most two per host, preferring idle hosts. The selected network is scheduled first. Bitcoin, Litecoin, TRON and Solana reuse verified network identity for one pass. Address reads remain separate. A blocked host leaves capacity for other networks. Closing the network gate or cancelling a scan stops pending work.
+
+EVM native balances are requested separately. After checking chain identity, up to three tokens from one account are grouped into a JSON-RPC request containing only code, decimals and balance getters. Match each reply by ID and require valid code, precision and a complete balance word. Duplicate or foreign IDs invalidate the batch. An omitted result cannot become zero. Explicitly unsupported batches can use sequential calls on the same endpoint. A 429 never causes a fan-out into individual calls.
+
+The current-network filter applies to manual refresh. To recover, cancel a slow scan or retry failed entries from the assets page. Transient errors use exponential backoff starting at 45 seconds for automatic refresh and respect longer rate-limit delays. A manually chosen node stays selected across restarts. New Ethereum configurations use PublicNode. For a failed Ethereum query on a different endpoint the user may explicitly choose to save PublicNode and refresh that network. This changes the Ethereum RPC for transactions too. The new node is checked before saving.
+
+If Bitcoin or Aptos queries fail, the assets page offers to save a separate balance endpoint and refresh that network. Bitcoin uses btcscan.org and Aptos uses aptos-rest.publicnode.com only after explicit selection. This setting applies to that network across wallets. The selected service receives the relevant address queries through Tor. Fees, transfers and broadcasts retain the original endpoint. Saving the main endpoint again in advanced network settings clears the separate selection. Cached values are scoped to the actual balance endpoint.
+
+The assets page groups failures by network, shows the attempt time and any active host cooldown, and lets you retry only failed assets on that chain. A Tor identity test targets the actual balance endpoint, including an explicitly selected alternate. The same test in advanced settings targets the draft endpoint. It checks EVM chain ID, Bitcoin/Litecoin/Solana/TRON genesis, Aptos ledger identity or Sui GraphQL chain identifier without sending a wallet address or saving changes. A node can pass this check yet deny a specific account query. For HTTP 403, check endpoint access in Settings. For 429, let the countdown finish before retrying.
 
 Known positive balances show asset, network and address. Search asset/contract/address, filter network, include all assets, copy or open supported receive/send flows. Errors retain last known values and original times. Unknown, failed and zero balances differ. Changing wallet/network, signing or locking cancels old scans. Cache is not proof of current state.
 

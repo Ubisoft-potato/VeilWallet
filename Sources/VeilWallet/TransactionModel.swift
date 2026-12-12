@@ -60,8 +60,12 @@ struct TransferDraft {
             guard !members.isEmpty else { return }
             let result = try await rpc.observeGroup(members)
             guard operation == epoch, unlocked else { return }
+            let unsuccessful = result.values.contains { [.cancelled, .failed].contains($0.phase) }
             for (id, observation) in result {
-                if let index = local.activities.firstIndex(where: { $0.id == id }) { local.activities[index].transaction?.observation = observation; local.activities[index].status = observation.phase.label }
+                if let index = local.activities.firstIndex(where: { $0.id == id }) {
+                    local.activities[index].applySourceObservation(observation)
+                    if unsuccessful { local.activities[index].bridge?.invalidateDelivery() }
+                }
             }
         } else {
             let result = try await rpc.observe(activity: activity)
@@ -84,7 +88,7 @@ struct TransferDraft {
             let archive = activity.transaction == nil ? nil : try await store.transaction(id: activity.id)
             let observation = try await nativeClient().observe(activity: activity, archive: archive)
             guard operation == epoch, unlocked, let index = local.activities.firstIndex(where: { $0.id == activity.id }) else { return }
-            local.activities[index].transaction?.observation = observation; local.activities[index].status = observation.phase.label
+            local.activities[index].applySourceObservation(observation)
         }
         try await saveLocal()
     }
@@ -120,10 +124,10 @@ struct TransferDraft {
     }
     func checkTronDexApproval(hash: String) async throws -> DexApprovalProgress {
         guard ready, chain.family == .tron, let walletID, let sender = address,
-              let item = local.activities.first(where: { $0.hash.lowercased() == hash.lowercased() && $0.walletID == walletID && $0.chainID == TronAddress.chainID && $0.transaction?.sender == sender }) else {
+              let item = local.activities.first(where: { $0.hash.lowercased() == hash.lowercased() && $0.walletID == walletID && $0.chainID == chainID && $0.transaction?.sender == sender }) else {
             throw WalletError.invalid(L("message.this_account_has_no_such_tron_approval_record"))
         }
-        let session = epoch
+        let session = epoch, network = chainID
         busy = true; defer { if session == epoch { busy = false } }
         let archive = try await store.transaction(id: item.id)
         guard let plan = archive.native,
@@ -131,16 +135,19 @@ struct TransferDraft {
         try await refreshNativeActivity(item, operation: session)
         // This operation owns busy; validate the live session without blocking
         // on the UI flag that remains set until the deferred cleanup above.
-        guard !Task.isCancelled, session == epoch, networkSessionReady, self.walletID == walletID, chainID == TronAddress.chainID, address == sender else { throw WalletError.networkBlocked }
-        return .resolveTron(hash: hash, activities: local.activities, walletID: walletID, sender: sender, chainID: chainID)
+        guard !Task.isCancelled, session == epoch, networkSessionReady, self.walletID == walletID, chainID == network, address == sender else { throw WalletError.networkBlocked }
+        return .resolveTron(hash: hash, activities: local.activities, walletID: walletID, sender: sender, chainID: network)
     }
     func pendingTronDexApproval(for quote: TronDexQuote) async throws -> (hash: String, title: String)? {
-        guard ready, chainID == quote.chainID, let walletID, address == quote.sender else { throw WalletError.locked }
+        try await pendingTronDexApproval(for: quote.authorization)
+    }
+    func pendingTronDexApproval(for intent: TronDexAuthorization) async throws -> (hash: String, title: String)? {
+        guard ready, chainID == intent.chainID, let walletID, address == intent.sender else { throw WalletError.locked }
         let session = epoch
-        for item in local.activities.reversed().filter({ $0.walletID == walletID && $0.chainID == quote.chainID && $0.isUnresolved && $0.transaction?.profileID == "tron" && $0.transaction?.sender == quote.sender }) {
+        for item in local.activities.reversed().filter({ $0.walletID == walletID && $0.chainID == intent.chainID && $0.isUnresolved && $0.transaction?.profileID == "tron" && $0.transaction?.sender == intent.sender }) {
             let archive = try await store.transaction(id: item.id)
-            guard !Task.isCancelled, session == epoch, ready, self.walletID == walletID, chainID == quote.chainID, address == quote.sender else { throw WalletError.networkBlocked }
-            if let plan = archive.native, let call = plan.contract, quote.matchesApproval(call) {
+            guard !Task.isCancelled, session == epoch, ready, self.walletID == walletID, chainID == intent.chainID, address == intent.sender else { throw WalletError.networkBlocked }
+            if let plan = archive.native, let call = plan.contract, intent.matchesApproval(call) {
                 return (item.hash, call.signature == "approve(address,address,uint160,uint48)" ? DexApprovalRequirement.permit2.title : (call.arguments.last == "0" ? DexApprovalRequirement.reset.title : DexApprovalRequirement.token.title))
             }
         }
@@ -239,21 +246,31 @@ struct TransferDraft {
         for (id, observation) in result { if let index = local.activities.firstIndex(where: { $0.id == id }) { local.activities[index].transaction?.observation = observation; local.activities[index].status = observation.phase.label } }
         try await saveLocal()
     }
-    func refreshTransactionQueue() async {
+    func refreshTransactionQueue(pendingOnly: Bool = false) async {
         guard ready else { return }
-        let operation = epoch; busy = true; defer { if operation == epoch { busy = false } }
-        do {
-            var groups = Set<UUID>()
-            // Explicit user action, bounded current wallet / network scope.
-            for activity in activities.prefix(50) {
-                guard operation == epoch, networkSessionReady else { throw WalletError.networkBlocked }
-                let group = activity.transaction?.groupID ?? activity.id
-                guard groups.insert(group).inserted else { continue }
-                if chain.isEVM { try await refreshEVMGroup(activity, operation: operation) }
-                else if [.bitcoin, .litecoin].contains(chain.family) { try await refreshUTXOGroup(activity, operation: operation) }
+        let operation = epoch, network = chain, selected = walletID, profile = profileID
+        let batch = TransactionRefresh.batch(activities, pendingOnly: pendingOnly)
+        guard !batch.isEmpty else { return }
+        busy = true
+        defer { if operation == epoch { busy = false } }
+        func active() -> Bool {
+            !Task.isCancelled && operation == epoch && networkSessionReady && chainID == network.id &&
+            chain.rpcURL == network.rpcURL && walletID == selected && profileID == profile
+        }
+        var failures = 0, firstError: String?
+        for activity in batch {
+            guard active() else { return }
+            do {
+                if network.isEVM { try await refreshEVMGroup(activity, operation: operation) }
+                else if [.bitcoin, .litecoin].contains(network.family) { try await refreshUTXOGroup(activity, operation: operation) }
                 else { try await refreshNativeActivity(activity, operation: operation) }
+            } catch {
+                guard active() else { return }
+                failures += 1
+                if firstError == nil { firstError = error.localizedDescription }
             }
-        } catch { if operation == epoch { self.error = error.localizedDescription } }
+        }
+        if active(), let firstError { error = L("transaction.refresh_errors", failures, batch.count, firstError) }
     }
     func prepareReplacement(_ activity: Activity, action: TransactionAction, maxFee: String? = nil, tip: String? = nil) async throws -> TransactionPreview {
         guard ready, chain.isEVM, let record = activity.transaction, record.sender.lowercased() == address?.lowercased(), record.broadcastAttempts > 0 else { throw WalletError.invalid(L("message.select_a_transaction_from_the_current_signing_account_that_was")) }
@@ -286,6 +303,7 @@ struct TransferDraft {
                 privacyNotes = try await vault.privacyNotes()
             }
             let state = try await rpc.nonceState(sender: archive.sender)
+            guard state.latest <= evm.transaction.nonce else { throw WalletError.invalid(L("message.the_original_nonce_is_mined_or_replacement_fees_do_not")) }
             guard state.pending >= evm.transaction.nonce else { throw WalletError.invalid(L("message.an_earlier_nonce_has_not_reached_the_node_this_transaction")) }
         } else if archive.monero != nil {
             try await vault.openMonero(runtime: monero, walletID: wallet.id, node: chain.rpcURL, restoreHeight: moneroRestoreHeight)

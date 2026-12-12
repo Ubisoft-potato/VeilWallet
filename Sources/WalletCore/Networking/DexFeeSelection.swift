@@ -8,9 +8,27 @@ extension EVMVenueClient {
         // At most 3 concurrent quotes; failed candidates never become zero quotes.
         for start in stride(from: 0, to: candidates.count, by: 3) {
             let batch = Array(candidates[start..<min(start + 3, candidates.count)])
-            let values = await withTaskGroup(of: (BigUInt, UInt32)?.self) { group in
-                for fee in batch { group.addTask { do { let amount = try await quote(fee); return amount > 0 ? (amount, fee) : nil } catch { return nil } } }
-                var values: [(amount: BigUInt, fee: UInt32)] = []; for await value in group { if let value { values.append((value.0, value.1)) } }; return values
+            let values = try await withThrowingTaskGroup(of: (BigUInt, UInt32)?.self) { group in
+                for fee in batch {
+                    group.addTask {
+                        do {
+                            let amount = try await quote(fee)
+                            return amount > 0 ? (amount, fee) : nil
+                        } catch let error as WalletError {
+                            // A missing pool can be skipped. Network failures must
+                            // not be reported as a lack of liquidity.
+                            switch error {
+                            case .http, .transport, .rateLimited, .networkBlocked: throw error
+                            default: return nil
+                            }
+                        }
+                    }
+                }
+                var values: [(amount: BigUInt, fee: UInt32)] = []
+                for try await value in group {
+                    if let value { values.append((value.0, value.1)) }
+                }
+                return values
             }
             results += values
         }
@@ -21,7 +39,7 @@ extension EVMVenueClient {
     func quoteLBAutomatic(_ venue: DexVenue, path: [String], amount: BigUInt, binStep: UInt32) async throws -> (amount: BigUInt, fee: UInt32) {
         if binStep > 0 { return (try await quoteLB(venue, path: path, amount: amount, binStep: binStep), binStep) }
         guard let factory = venue.factory, path.count == 2 else { throw WalletError.invalid(L("message.invalid_lb_factory_or_route")) }
-        let data = try await rpc.readContract(ContractInvocation(contract: factory, signature: "getAllLBPairs(address,address)", arguments: path))
+        let data = try await readContract(ContractInvocation(contract: factory, signature: "getAllLBPairs(address,address)", arguments: path))
         guard data.count >= 64, BigUInt(data.prefix(32)) == 32, let count = Int(exactly: BigUInt(data[32..<64])), (1...64).contains(count), data.count == 64 + count * 128 else { throw WalletError.invalid(L("message.no_lb_pool_was_found_for_this_pair")) }
         var steps: [UInt32] = []
         for i in 0..<count {

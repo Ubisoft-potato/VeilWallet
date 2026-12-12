@@ -3,10 +3,19 @@ import BigInt
 
 struct EVMVenueClient: Sendable {
     let rpc: RPCClient
+    private let quoteReads: ContractReadSession?
+    init(rpc: RPCClient, forQuote: Bool = false) {
+        self.rpc = rpc
+        quoteReads = forQuote ? ContractReadSession(.evm(rpc)) : nil
+    }
+    func readContract(_ call: ContractInvocation) async throws -> Data {
+        if let quoteReads { return try await quoteReads.readContract(call) }
+        return try await rpc.readContract(call)
+    }
     func quote(sender: String, input: Token?, output: Token?, amount: String, slippage: UInt32, venueID: String, fee: UInt32, stable: Bool, viaWrapped: Bool, poolID: String?) async throws -> DexQuote {
         guard let venue = DexCatalog.find(venueID), venue.chainID == rpc.chain.id, rpc.chain.isEVM, rpc.chain.canTransfer, Ethereum.validateAddress(sender), (1...1000).contains(slippage), input?.contract != output?.contract else { throw WalletError.invalid(L("message.invalid_dex_network_asset_or_slippage")) }
         for token in [input, output].compactMap({ $0 }) {
-            guard token.chainID == venue.chainID, try await ContractABI.uint(rpc.readContract(ContractInvocation(contract: token.contract, signature: "decimals()", arguments: []))) == BigUInt(token.decimals) else { throw WalletError.invalid(L("message.token_decimals_or_network_differ_from_on_chain_data")) }
+            guard token.chainID == venue.chainID, try await ContractABI.uint(readContract(ContractInvocation(contract: token.contract, signature: "decimals()", arguments: []))) == BigUInt(token.decimals) else { throw WalletError.invalid(L("message.token_decimals_or_network_differ_from_on_chain_data")) }
         }
         let units = try Ethereum.parseUnits(amount, decimals: input?.decimals ?? rpc.chain.decimals)
         guard units > 0, units.bitWidth <= 128 else { throw WalletError.invalid(L("message.swap_amount_must_be_positive_and_within_the_protocol_range")) }
@@ -20,20 +29,22 @@ struct EVMVenueClient: Sendable {
         var selectedFee = fee
         switch venue.protocol {
         case .v2, .v2Avax:
-            let value = try await rpc.readContract(ContractInvocation(contract: venue.router, signature: "getAmountsOut(uint256,address[])", arguments: [String(units), ContractABI.json(path)]))
+            let value = try await readContract(ContractInvocation(contract: venue.router, signature: "getAmountsOut(uint256,address[])", arguments: [String(units), ContractABI.json(path)]))
             let amounts = try ContractABI.uintArray(value, count: path.count)
             guard amounts.first == units else { throw WalletError.invalid(L("message.dex_input_amount_does_not_match")) }; amountOut = amounts.last!
         case .solidly:
             let route = try routes(path, venue: venue, stable: stable)
-            let value = try await rpc.readContract(ContractInvocation(contract: venue.router, signature: "getAmountsOut(uint256,(address,address,bool,address)[])", arguments: [String(units), route]))
+            let value = try await readContract(ContractInvocation(contract: venue.router, signature: "getAmountsOut(uint256,(address,address,bool,address)[])", arguments: [String(units), route]))
             let amounts = try ContractABI.uintArray(value, count: path.count)
             guard amounts.first == units else { throw WalletError.invalid(L("message.solidly_input_amount_does_not_match")) }; amountOut = amounts.last!
         case .v3, .v3Router02, .algebra, .slipstream:
             guard let quoter = venue.quoter else { throw WalletError.invalid(L("message.quote_contract_is_not_configured")) }
             let fees: [UInt32] = venue.protocol == .algebra ? [0] : (fee > 0 ? [fee] : (venue.protocol == .slipstream ? [1, 10, 50, 100, 200] : (venue.id.hasPrefix("pancake") ? [100, 500, 2500, 10000] : [100, 500, 3000, 10000])))
+            // Complete the shared code check before launching parallel fee reads.
+            try await quoteReads?.verify(quoter)
             let result = try await bestFee(fees) { rate in
                 let encoded = try packedPath(quotePath, protocol: venue.protocol, fee: rate)
-                let value = try await rpc.readContract(ContractInvocation(contract: quoter, signature: "quoteExactInput(bytes,uint256)", arguments: ["0x" + encoded.hexString, String(units)]))
+                let value = try await readContract(ContractInvocation(contract: quoter, signature: "quoteExactInput(bytes,uint256)", arguments: ["0x" + encoded.hexString, String(units)]))
                 guard value.count >= 32, value.count <= 2048, value.count % 32 == 0 else { throw WalletError.invalid(L("message.invalid_dex_quote_result")) }
                 return BigUInt(value.prefix(32))
             }
@@ -48,7 +59,7 @@ struct EVMVenueClient: Sendable {
         case .balancerV3:
             guard !viaWrapped, path.count == 2, let poolID else { throw WalletError.invalid(L("message.select_a_balancer_pool_contract_address")) }
             context = try await verifyBalancerPool(venue, pool: poolID, path: path)
-            amountOut = try ContractABI.uint(await rpc.readContract(ContractInvocation(contract: venue.router, signature: "querySwapSingleTokenExactIn(address,address,address,uint256,address,bytes)", arguments: [context!, path[0], path[1], String(units), sender, "0x"])))
+            amountOut = try ContractABI.uint(await readContract(ContractInvocation(contract: venue.router, signature: "querySwapSingleTokenExactIn(address,address,address,uint256,address,bytes)", arguments: [context!, path[0], path[1], String(units), sender, "0x"])))
         case .uniswapV4:
             guard !viaWrapped, path.count == 2 else { throw WalletError.invalid(L("message.uniswap_v4_currently_supports_a_single_hookless_pool_only")) }
             let result = try await bestFee(fee > 0 ? [fee] : [100, 500, 3000, 10000]) { try await quoteV4(venue, path: quotePath, amount: units, fee: $0) }
@@ -89,7 +100,7 @@ struct EVMVenueClient: Sendable {
         if [.uniswapV4, .balancerV3, .curve, .curveETH].contains(venue.protocol) { return try await verifySpecial(venue) }
         let factoryGetter = venue.protocol == .solidly ? "defaultFactory()" : (venue.protocol == .liquidityBook ? "getFactory()" : "factory()")
         if let factory = venue.factory {
-            let actual = try ContractABI.address(await rpc.readContract(ContractInvocation(contract: venue.router, signature: factoryGetter, arguments: [])))
+            let actual = try ContractABI.address(await readContract(ContractInvocation(contract: venue.router, signature: factoryGetter, arguments: [])))
             guard actual.lowercased() == factory.lowercased() else { throw WalletError.invalid(L("message.dex_factory_differs_from_the_pinned_deployment")) }
         }
         let getter: String
@@ -101,7 +112,7 @@ struct EVMVenueClient: Sendable {
         case .liquidityBook: getter = "getWNATIVE()"
         default: getter = "WETH9()"
         }
-        let wrapped = try ContractABI.address(await rpc.readContract(ContractInvocation(contract: venue.router, signature: getter, arguments: [])))
+        let wrapped = try ContractABI.address(await readContract(ContractInvocation(contract: venue.router, signature: getter, arguments: [])))
         if let pinned = venue.wrapped { guard wrapped.lowercased() == pinned.lowercased() else { throw WalletError.invalid(L("message.dex_wrapped_asset_differs_from_the_pinned_deployment")) } }
         return wrapped
     }

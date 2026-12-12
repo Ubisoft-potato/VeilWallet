@@ -41,8 +41,8 @@ public enum EVMNetworkSupport {
         // ETHW and smartBCH testnet share chain ID 10001; chain ID alone cannot distinguish them.
         10001: "0xd4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3"
     ]
+    public static let ethereumPublicNode = "https://ethereum-rpc.publicnode.com"
     public static let previousDefaultRPCs: [UInt64: Set<String>] = [
-        1: ["https://ethereum-rpc.publicnode.com"],
         10001: ["https://rpc-testnet.smartbch.org"],
         42220: ["https://forno.celo.org"],
         250: ["https://rpc.ftm.tools"],

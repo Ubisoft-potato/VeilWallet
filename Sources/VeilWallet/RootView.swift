@@ -9,10 +9,7 @@ struct RootView: View {
         }
         .environment(\.locale, WalletLanguage.current.locale)
         .background(Color.veilBackground)
-        .tint(.veilAccent)
-        .buttonStyle(SecondaryButton())
-        .disclosureGroupStyle(WalletDisclosureStyle())
-        .controlSize(.large)
+        .walletControls()
         .task(id: model.assetRefreshKey) { await model.runAutomaticAssetRefresh() }
         .task(id: model.marketRefreshKey) { await model.runAutomaticMarketRefresh() }
         .sheet(item: $model.sheet, onDismiss: { model.transferDraft = nil }) { sheet in
@@ -87,16 +84,18 @@ struct RootView: View {
     }
     private var toolbar: some View {
         HStack {
-            Picker(L("message.wallet"), selection: $model.walletID) {
-                Text(L("message.select_wallet")).tag(Optional<UUID>.none)
-                ForEach(model.wallets) { wallet in Text(wallet.name + (wallet.canSign ? "" : L("message.watch_only"))).tag(Optional(wallet.id)) }
-            }.labelsHidden().frame(width: 200).disabled(model.busy)
+            WalletChoiceField(title: L("message.wallet"), selection: Binding(
+                get: { model.walletID?.uuidString ?? "" },
+                set: { model.walletID = UUID(uuidString: $0) }
+            ), options: [WalletChoice(id: "", title: L("message.select_wallet"))] + model.wallets.map {
+                WalletChoice(id: $0.id.uuidString, title: $0.name + ($0.canSign ? "" : L("message.watch_only")))
+            }, showTitle: false).frame(width: 200).disabled(model.busy)
             IconButton(symbol: "plus", title: L("message.add_wallet")) { model.sheet = .addWallet }.padding(.leading, 6).disabled(model.busy)
             Spacer()
             if model.chain.isTestnet { Pill(text: L("message.test_network"), color: .orange) }
             NetworkSwitcher().disabled(model.busy)
             Button { Task { await model.refresh() } } label: {
-                Group { if model.busy || model.discovering { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") } }.frame(width: 36, height: 36).contentShape(Rectangle())
+                Group { if model.busy || model.discovering { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") } }.frame(width: 40, height: 40).contentShape(Rectangle())
             }.buttonStyle(RowButtonStyle(filled: true, cornerRadius: 10)).accessibilityLabel(L("message.refresh_balances")).help(L("message.refresh_current_network_balances"))
                 .disabled(!model.ready || model.discovering || model.account == nil || !model.canQueryBalance).padding(.leading, 8)
         }.padding(.horizontal, 34).frame(height: 72)
@@ -125,8 +124,8 @@ struct UnlockView: View {
                     Text(model.hasVault ? L("message.welcome_back") : L("message.create_a_local_vault")).font(.system(size: 25, weight: .semibold))
                     Text(model.hasVault ? L("message.enter_your_password_to_decrypt_the_local_wallet") : L("message.use_a_unique_password_with_at_least_12_characters_it"))
                         .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(5)
-                    FieldLabel(title: L("message.vault_password")) { SecureField(L("message.at_least_12_characters"), text: $password).onSubmit { authenticate() } }
-                    if !model.hasVault { FieldLabel(title: L("message.confirm_password")) { SecureField(L("message.enter_password_again"), text: $confirmation).onSubmit { authenticate() } } }
+                    FieldLabel(title: L("message.vault_password")) { WalletSecureInput(L("message.at_least_12_characters"), text: $password).onSubmit { authenticate() } }
+                    if !model.hasVault { FieldLabel(title: L("message.confirm_password")) { WalletSecureInput(L("message.enter_password_again"), text: $confirmation).onSubmit { authenticate() } } }
                     ErrorText(text: error)
                     Button { authenticate() } label: {
                         HStack { if model.busy || waiting { ProgressView().controlSize(.small) }; Text(model.hasVault ? L("message.unlock_wallet") : L("message.create_vault")); Spacer(); Image(systemName: "arrow.right") }.frame(maxWidth: .infinity)

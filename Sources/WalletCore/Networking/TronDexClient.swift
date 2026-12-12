@@ -15,7 +15,11 @@ public struct TronDexQuote: Sendable {
     public let amountIn: BigUInt; public let amountOut: BigUInt; public let minimumOut: BigUInt
     public let slippageBPS: UInt32; public let deadline: BigUInt; public let quotedAt: Date
     public let hops: [TronDexHop]; public let invocation: TronInvocation
-    public var isExpired: Bool { Date().timeIntervalSince(quotedAt) > 90 }
+    public var isExpired: Bool { !(0...90).contains(Date().timeIntervalSince(quotedAt)) || !TronSwapTiming.hasTime(deadline: deadline) }
+}
+public struct SunRouteUnavailable: LocalizedError, Sendable {
+    let reason: WalletError
+    public var errorDescription: String? { L("network.sun_unavailable", reason.localizedDescription) }
 }
 public struct TronDexClient: Sendable {
     public let client: TronContractClient
@@ -25,6 +29,7 @@ public struct TronDexClient: Sendable {
     public static let v2Router = "TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq"
     public static let v2Factory = "TKWJdrQkqHisa1X8HUdHEfREvTzw4pMAaY"
     // Pinned to sun-protocol/sun-kit src/constants.ts and universal-router-sdk.
+    public static let routeEndpoint = "https://open.sun.io/apiv2/quote/swap/routerUniversal"
     public static let universalRouter = "TSJEtPuqHpvSaVnSwvCsngaeBxrGUzp95Q"
     public static let permit2 = "TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9"
     static let thisAddress = "0x0000000000000000000000000000000000000002"
@@ -32,77 +37,112 @@ public struct TronDexClient: Sendable {
     static let allBalance = String(BigUInt(1) << 255)
     static let stableFlags: [String: String] = ["usdd202pool": "65792", "2pool": "131328", "2pooltusdusdt": "196864", "old3pool": "262400", "oldusdcpool": "69632", "usdc2pooltusdusdt": "135168", "usdd2pooltusdusdt": "200704", "usdj2pooltusdusdt": "266240"]
 
-    public func quote(sender: String, input: Token?, output: Token?, amount: String, slippageBPS: UInt32 = 50, mode: TronDexMode = .smart) async throws -> TronDexQuote {
+    public func quote(sender: String, input: Token?, output: Token?, amount: String, slippageBPS: UInt32 = 50, mode: TronDexMode = .smart, localV2Path: Bool = false) async throws -> TronDexQuote {
         _ = try TronNetwork.genesis(for: client.chain)
         guard TronAddress.validate(sender), (1...1000).contains(slippageBPS), input?.contract != output?.contract else { throw WalletError.invalid(L("message.invalid_tron_swap_network_assets_or_slippage")) }
         guard mode == .v2 || client.chain.id == TronAddress.chainID else { throw WalletError.invalid(L("tron.unsupported_test_route")) }
+        let reads = ContractReadSession(.tron(client))
         for token in [input, output].compactMap({ $0 }) {
-            guard token.chainID == client.chain.id, try await ContractABI.uint(client.read(TronInvocation(contract: token.contract, signature: "decimals()", arguments: []))) == BigUInt(token.decimals) else { throw WalletError.invalid(L("message.trc20_network_or_on_chain_decimals_mismatch")) }
+            guard token.chainID == client.chain.id, try await ContractABI.uint(reads.read(TronInvocation(contract: token.contract, signature: "decimals()", arguments: []))) == BigUInt(token.decimals) else { throw WalletError.invalid(L("message.trc20_network_or_on_chain_decimals_mismatch")) }
         }
         let units = try Ethereum.parseUnits(amount, decimals: input?.decimals ?? 6)
         guard units > 0, units.bitWidth <= 128 else { throw WalletError.invalid(L("message.tron_swap_amount_out_of_range")) }
-        let outputAmount: BigUInt, hops: [TronDexHop]
-        if mode == .v2 {
+        let outputAmount: BigUInt
+        var hops: [TronDexHop]
+        if mode == .v2 || localV2Path {
             let deployment = try TronNetwork.v2Deployment(client.chain.id)
-            let factory = try await readAddress(deployment.router, "factory()")
-            guard factory == deployment.factory, try await readAddress(deployment.router, "WETH()") == deployment.wrapped else { throw WalletError.invalid(L("message.sunswap_v2_router_deployment_mismatch")) }
+            let factory = try await reads.address(deployment.router, "factory()")
+            guard factory == deployment.factory, try await reads.address(deployment.router, "WETH()") == deployment.wrapped else { throw WalletError.invalid(L("message.sunswap_v2_router_deployment_mismatch")) }
             let path = [input?.contract ?? deployment.wrapped, output?.contract ?? deployment.wrapped]
             guard path[0] != path[1] else { throw WalletError.invalid(L("message.this_flow_does_not_perform_standalone_trx_wrapping_unwrapping")) }
-            let value = try await client.read(TronInvocation(contract: deployment.router, signature: "getAmountsOut(uint256,address[])", arguments: [String(units), ContractABI.json(path.map { try TronAddress.evm($0) })]))
+            let value = try await reads.read(TronInvocation(contract: deployment.router, signature: "getAmountsOut(uint256,address[])", arguments: [String(units), ContractABI.json(path.map { try TronAddress.evm($0) })]))
             let amounts = try ContractABI.uintArray(value, count: 2)
             guard amounts[0] == units else { throw WalletError.invalid(L("message.sunswap_input_amount_mismatch")) }
-            outputAmount = amounts[1]; hops = [.init(from: path[0], to: path[1], version: "v2", fee: 3000, parameters: nil)]
+            outputAmount = amounts[1]
+            hops = [.init(from: path[0], to: path[1], version: "v2", fee: 3000, parameters: nil)]
+            // Same SUN spender and Permit2 policy. The direct V2 pool uses
+            // wrapped TRX, so encode the native edges explicitly for SUN.
+            if mode == .smart {
+                if input == nil { hops.insert(.init(from: Self.native, to: deployment.wrapped, version: "wtrx", fee: 0, parameters: nil), at: 0) }
+                if output == nil { hops.append(.init(from: deployment.wrapped, to: Self.native, version: "wtrx", fee: 0, parameters: nil)) }
+            }
         } else {
             let candidate = try await smartQuote(input: input?.contract ?? Self.native, output: output?.contract ?? Self.native, units: units, slippage: slippageBPS)
             outputAmount = candidate.amount; hops = candidate.hops
-            try await client.verifyCode(Self.universalRouter); try await client.verifyCode(Self.permit2)
-            let manager = try await readAddress(Self.universalRouter, "clPoolManager()")
+        }
+        if mode == .smart {
+            try await reads.verify(Self.universalRouter); try await reads.verify(Self.permit2)
+            let manager = try await reads.address(Self.universalRouter, "clPoolManager()")
             guard manager == "TVjuTE3V5bMVdpfNhid8kD2v35T2k1u1Br" else { throw WalletError.invalid(L("message.sun_v4_poolmanager_does_not_match_the_pinned_deployment")) }
         }
         let minimum = outputAmount * BigUInt(10_000 - slippageBPS) / 10_000
         guard minimum > 0 else { throw WalletError.invalid(L("message.minimum_received_amount_must_be_greater_than_zero")) }
         let now = BigUInt(max(0, Int(Date().timeIntervalSince1970)))
-        var deadline = now + 300
-        if mode == .smart, let input {
-            let values = try await permitValues(token: input.contract, sender: sender)
-            if values.amount >= units, values.expiration >= now + 90 {
-                deadline = min(deadline, values.expiration)
-            }
-        }
+        let deadline = now + TronSwapTiming.quoteLifetime
         let invocation = try Self.invocation(mode: mode, sender: sender, input: input, output: output, amount: units, minimum: minimum, deadline: deadline, hops: hops)
         return TronDexQuote(mode: mode, chainID: client.chain.id, sender: sender, input: input, output: output, amountIn: units, amountOut: outputAmount, minimumOut: minimum, slippageBPS: slippageBPS, deadline: deadline, quotedAt: Date(), hops: hops, invocation: invocation)
     }
     public func needsApproval(_ quote: TronDexQuote, sender: String) async throws -> Bool {
         try await approvalRequirement(quote, sender: sender) != .none
     }
+    public func authorizationSteps(_ intent: TronDexAuthorization) async throws -> [DexApprovalRequirement] {
+        _ = try TronNetwork.genesis(for: client.chain)
+        guard intent.chainID == client.chain.id, TronAddress.validate(intent.sender), intent.amountIn > 0, intent.amountIn.bitWidth <= 128,
+              intent.mode == .v2 || client.chain.id == TronAddress.chainID else { throw WalletError.invalid(L("message.the_tron_approval_quote_or_account_changed")) }
+        guard let token = intent.input else { return [] }
+        let reads = ContractReadSession(.tron(client))
+        guard token.chainID == client.chain.id,
+              try await ContractABI.uint(reads.read(TronInvocation(contract: token.contract, signature: "decimals()", arguments: []))) == BigUInt(token.decimals) else { throw WalletError.invalid(L("message.trc20_network_or_on_chain_decimals_mismatch")) }
+        let spender = intent.mode == .v2 ? try TronNetwork.v2Deployment(client.chain.id).router : Self.permit2
+        async let current = allowance(token: token.contract, owner: intent.sender, spender: spender, reads: reads)
+        async let permit = intent.mode == .smart ? permitValues(token: token.contract, sender: intent.sender, reads: reads) : (amount: BigUInt(0), expiration: BigUInt(0))
+        let (tokenAmount, routerPermit) = try await (current, permit)
+        var steps: [DexApprovalRequirement] = []
+        if tokenAmount < intent.amountIn { if tokenAmount > 0 { steps.append(.reset) }; steps.append(.token) }
+        // Leave room to obtain the final fresh quote over Tor after the last
+        // confirmation. The quote itself is still rechecked before any swap.
+        if intent.mode == .smart, routerPermit.amount < intent.amountIn || routerPermit.expiration < TronSwapTiming.seconds(Date()) + TronSwapTiming.quoteLifetime + TronSwapTiming.minimumRemaining { steps.append(.permit2) }
+        return steps
+    }
+    public func prepareApproval(_ intent: TronDexAuthorization) async throws -> NativeTransferPlan {
+        let needed = try await authorizationSteps(intent).first ?? .none
+        return try await prepareApproval(intent, needed: needed)
+    }
     public func approvalRequirement(_ quote: TronDexQuote, sender: String) async throws -> DexApprovalRequirement {
         guard quote.chainID == client.chain.id, quote.sender == sender, !quote.isExpired else { throw WalletError.invalid(L("message.the_tron_approval_quote_or_account_changed")) }
         guard let token = quote.input else { return .none }
         let spender = quote.mode == .v2 ? try TronNetwork.v2Deployment(client.chain.id).router : Self.permit2
-        let current = try await allowance(token: token.contract, owner: sender, spender: spender)
+        let reads = ContractReadSession(.tron(client))
+        let current = try await allowance(token: token.contract, owner: sender, spender: spender, reads: reads)
         if current < quote.amountIn { return current == 0 ? .token : .reset }
-        if quote.mode == .smart, try await permitAllowance(quote, sender: sender) == false { return .permit2 }
+        if quote.mode == .smart, try await permitAllowance(quote, sender: sender, reads: reads) == false { return .permit2 }
         return .none
     }
     public func prepareApproval(_ quote: TronDexQuote, sender: String) async throws -> NativeTransferPlan {
-        guard !quote.isExpired, quote.sender == sender, let token = quote.input else { throw WalletError.invalid(L("message.the_tron_approval_quote_expired_or_the_account_changed")) }
-        let spender = quote.mode == .v2 ? try TronNetwork.v2Deployment(client.chain.id).router : Self.permit2
+        guard !quote.isExpired, quote.sender == sender, quote.input != nil else { throw WalletError.invalid(L("message.the_tron_approval_quote_expired_or_the_account_changed")) }
         let needed = try await approvalRequirement(quote, sender: sender)
+        return try await prepareApproval(TronDexAuthorization(quote: quote), needed: needed)
+    }
+    private func prepareApproval(_ intent: TronDexAuthorization, needed: DexApprovalRequirement) async throws -> NativeTransferPlan {
+        guard let token = intent.input else { throw WalletError.invalid(L("message.the_current_allowance_is_sufficient_preview_the_swap_directly")) }
+        let spender = intent.mode == .v2 ? try TronNetwork.v2Deployment(client.chain.id).router : Self.permit2
         let invocation: TronInvocation
         switch needed {
         case .none: throw WalletError.invalid(L("message.the_current_allowance_is_sufficient_preview_the_swap_directly"))
         case .reset, .token:
-            invocation = try TronInvocation(contract: token.contract, signature: "approve(address,uint256)", arguments: [TronAddress.evm(spender), needed == .reset ? "0" : String(quote.amountIn)])
+            invocation = try TronInvocation(contract: token.contract, signature: "approve(address,uint256)", arguments: [TronAddress.evm(spender), needed == .reset ? "0" : String(intent.amountIn)])
         case .permit2:
-            invocation = try TronInvocation(contract: Self.permit2, signature: "approve(address,address,uint160,uint48)", arguments: [TronAddress.evm(token.contract), TronAddress.evm(Self.universalRouter), String(quote.amountIn), String(quote.deadline)])
+            let expiration = TronSwapTiming.seconds(Date()) + TronSwapTiming.permitLifetime
+            invocation = try TronInvocation(contract: Self.permit2, signature: "approve(address,address,uint160,uint48)", arguments: [TronAddress.evm(token.contract), TronAddress.evm(Self.universalRouter), String(intent.amountIn), String(expiration)])
         }
-        return try await client.prepare(sender: sender, invocation: invocation)
+        return try await client.prepare(sender: intent.sender, invocation: invocation)
     }
     public func prepareSwap(_ quote: TronDexQuote, sender: String) async throws -> NativeTransferPlan {
         try await revalidate(quote, sender: sender)
         return try await client.prepare(sender: sender, invocation: quote.invocation, swap: quote)
     }
     func revalidate(_ quote: TronDexQuote, sender: String) async throws {
+        try TronSwapTiming.validate(quote)
         guard quote.chainID == client.chain.id, quote.sender == sender, !quote.isExpired, quote.deadline > BigUInt(max(0, Int(Date().timeIntervalSince1970))) else { throw WalletError.invalid(L("message.the_tron_swap_quote_expired_or_the_account_changed")) }
         let rebuilt = try Self.invocation(mode: quote.mode, sender: sender, input: quote.input, output: quote.output, amount: quote.amountIn, minimum: quote.minimumOut, deadline: quote.deadline, hops: quote.hops)
         guard rebuilt == quote.invocation else { throw WalletError.invalid(L("message.tron_swap_recipient_path_or_limits_do_not_match")) }
@@ -110,29 +150,34 @@ public struct TronDexClient: Sendable {
             guard try await client.balance(address: sender, token: token) >= quote.amountIn else { throw WalletError.invalid(L("message.insufficient_trc20_balance")) }
             guard try await needsApproval(quote, sender: sender) == false else { throw WalletError.invalid(L("message.approve_the_required_allowance_separately_wait_for_confirmation_then_get")) }
         }
+        try TronSwapTiming.validate(quote)
     }
-    private func allowance(token: String, owner: String, spender: String) async throws -> BigUInt {
-        try ContractABI.uint(await client.read(TronInvocation(contract: token, signature: "allowance(address,address)", arguments: [TronAddress.evm(owner), TronAddress.evm(spender)])))
+    private func allowance(token: String, owner: String, spender: String, reads: ContractReadSession) async throws -> BigUInt {
+        try ContractABI.uint(await reads.read(TronInvocation(contract: token, signature: "allowance(address,address)", arguments: [TronAddress.evm(owner), TronAddress.evm(spender)])))
     }
-    private func permitAllowance(_ quote: TronDexQuote, sender: String) async throws -> Bool {
+    private func permitAllowance(_ quote: TronDexQuote, sender: String, reads: ContractReadSession) async throws -> Bool {
         guard let token = quote.input else { return true }
-        let values = try await permitValues(token: token.contract, sender: sender)
+        let values = try await permitValues(token: token.contract, sender: sender, reads: reads)
         return values.amount >= quote.amountIn && values.expiration >= quote.deadline
     }
-    private func permitValues(token: String, sender: String) async throws -> (amount: BigUInt, expiration: BigUInt) {
-        let result = try await client.read(TronInvocation(contract: Self.permit2, signature: "allowance(address,address,address)", arguments: [TronAddress.evm(sender), TronAddress.evm(token), TronAddress.evm(Self.universalRouter)]))
+    private func permitValues(token: String, sender: String, reads: ContractReadSession) async throws -> (amount: BigUInt, expiration: BigUInt) {
+        let result = try await reads.read(TronInvocation(contract: Self.permit2, signature: "allowance(address,address,address)", arguments: [TronAddress.evm(sender), TronAddress.evm(token), TronAddress.evm(Self.universalRouter)]))
         let values = try ContractABI.uintWords(result, count: 3)
         guard values[0].bitWidth <= 160, values[1].bitWidth <= 48, values[2].bitWidth <= 48 else { throw WalletError.invalid(L("message.permit2_returned_an_invalid_allowance")) }
         return (values[0], values[1])
     }
-    private func readAddress(_ contract: String, _ signature: String) async throws -> String {
-        try TronAddress.base58(ContractABI.address(await client.read(TronInvocation(contract: contract, signature: signature, arguments: []))))
-    }
     private func smartQuote(input: String, output: String, units: BigUInt, slippage: UInt32) async throws -> (amount: BigUInt, hops: [TronDexHop]) {
-        var url = URLComponents(string: "https://open.sun.io/apiv2/quote/swap/routerUniversal")!
+        var url = URLComponents(string: Self.routeEndpoint)!
         // Quote service learns only pair/amount. No sender, wallet ID or identity headers.
         url.queryItems = [URLQueryItem(name: "fromToken", value: input), URLQueryItem(name: "toToken", value: output), URLQueryItem(name: "amountIn", value: String(units)), URLQueryItem(name: "maxCost", value: "3"), URLQueryItem(name: "includeUnverifiedV4Hook", value: "false"), URLQueryItem(name: "slippageBips", value: String(slippage))]
-        let data = try await client.native.transport.execute(PrivateRequest(url: url.url!, isolation: client.native.isolation))
+        let data: Data
+        do { data = try await client.native.transport.execute(PrivateRequest(url: url.url!, isolation: client.native.isolation)) }
+        catch let reason as WalletError {
+            switch reason {
+            case .http, .rateLimited, .transport: throw SunRouteUnavailable(reason: reason)
+            default: throw reason
+            }
+        }
         let result = try JSONDecoder().decode(JSONValue.self, from: data)
         guard result["code"] == .number(0), case .array(let rows) = result["data"], !rows.isEmpty, rows.count <= 3 else { throw WalletError.invalid(L("message.the_official_sun_routing_service_returned_no_valid_path")) }
         for row in rows {

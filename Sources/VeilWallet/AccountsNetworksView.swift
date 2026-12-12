@@ -11,7 +11,7 @@ struct AccountsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SectionTitle(eyebrow: L("section.accounts.eyebrow"), title: L("message.accounts_across_chains"), subtitle: L("message.the_recovery_phrase_derives_accounts_using_each_chain_s_rules"))
-            TextField(L("message.search_networks_addresses_or_authority_public_keys"), text: $search).textFieldStyle(.roundedBorder)
+            ListSearch(prompt: L("message.search_networks_addresses_or_authority_public_keys"), text: $search)
             ForEach(accounts) { account in
                 Panel(padding: 18) {
                     VStack(alignment: .leading, spacing: 11) {
@@ -54,7 +54,7 @@ struct BindAccountView: View {
             Text(L("message.this_network_uses_different_authority_public_keys_and_receiving_addresses"))
                 .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(5)
             Text(account.address).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-            FieldLabel(title: account.profile?.family == .eos ? L("message.eos_wax_account_name") : L("message.starknet_account_contract_address")) { TextField(L("message.account_name_0x"), text: $address) }
+            FieldLabel(title: account.profile?.family == .eos ? L("message.eos_wax_account_name") : L("message.starknet_account_contract_address")) { WalletInput(L("message.account_name_0x"), text: $address) }
             ErrorText(text: error)
             Button(busy ? L("message.saving") : L("message.save_link")) {
                 guard let id = model.walletID else { return }; busy = true
@@ -77,13 +77,14 @@ struct NetworksView: View {
         VStack(alignment: .leading, spacing: 22) {
             SectionTitle(eyebrow: L("section.networks.eyebrow"), title: L("message.network_directory"), subtitle: L("message.the_directory_and_icons_are_bundled_locally_search_networks_or"))
             HStack {
-                TextField(L("message.search_networks_chain_ids_or_symbols"), text: $search).textFieldStyle(.roundedBorder)
-                Toggle(L("message.common_evm"), isOn: $mainstreamOnly).toggleStyle(.switch).fixedSize()
+                ListSearch(prompt: L("message.search_networks_chain_ids_or_symbols"), text: $search)
+                Toggle(L("message.common_evm"), isOn: $mainstreamOnly).fixedSize()
                     .onChange(of: mainstreamOnly) { _, value in if value { family = .evm } }
-                Picker(L("message.family"), selection: $family) {
-                    Text(L("message.all_families")).tag(Optional<NetworkFamily>.none)
-                    ForEach(NetworkFamily.allCases, id: \.self) { item in Text(item.name).tag(Optional(item)) }
-                }.frame(width: 180).onChange(of: family) { _, value in if value != .evm { mainstreamOnly = false } }
+                WalletChoiceField(title: L("message.family"), value: $family,
+                                  choices: [(nil, "all", L("message.all_families"))] +
+                                      NetworkFamily.allCases.map { (Optional($0), $0.rawValue, $0.name) },
+                                  showTitle: false)
+                    .frame(width: 192).onChange(of: family) { _, value in if value != .evm { mainstreamOnly = false } }
             }
             Text(L("message.0_entries_updated_1_balance_and_sending_capabilities_are_listed", networks.count, NetworkCatalog.sourceDate))
                 .font(.system(size: 11)).foregroundStyle(.secondary)

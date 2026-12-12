@@ -8,6 +8,13 @@ extension View {
         self
         #endif
     }
+    @ViewBuilder func optionalInteractionFrame(_ identifier: String?) -> some View {
+        #if DEBUG
+        if let identifier { interactionFrame(identifier) } else { self }
+        #else
+        self
+        #endif
+    }
     @ViewBuilder func interactionFrame(_ identifier: String) -> some View {
         #if DEBUG
         background(GeometryReader { proxy in Color.clear.preference(key: InteractionFrames.self, value: [identifier: proxy.frame(in: .named("interaction-check"))]) }.allowsHitTesting(false))
@@ -82,7 +89,7 @@ private struct InteractionFrames: PreferenceKey {
                     }
                 }.clipShape(RoundedRectangle(cornerRadius: 18))
                 Spacer()
-            }.padding(24).buttonStyle(SecondaryButton())
+            }.padding(24).walletControls()
         }
     }
     static func runAssetGroups(to destination: URL) throws {
@@ -137,7 +144,7 @@ private struct InteractionFrames: PreferenceKey {
                 Text(L("message.ui_fixture_example_prices_and_balances_not_live_prices_or")).font(.system(size: 12)).foregroundStyle(.orange)
                 AssetsView().environmentObject(model)
             }.padding(24)
-        }.buttonStyle(SecondaryButton()), size: NSSize(width: 1080, height: 1500), geometry: listGeometry)
+        }.walletControls(), size: NSSize(width: 1080, height: 1500), geometry: listGeometry)
         defer { listWindow.orderOut(nil) }
         try require(listGeometry.frames["assets.holdings.USDT"] == nil, "assets.list.defaultCollapsed")
         try click(try frame("assets.group.USDT", in: listGeometry), fraction: 0.45, host: listHost)
@@ -147,7 +154,18 @@ private struct InteractionFrames: PreferenceKey {
             listHost.cacheDisplay(in: listHost.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: destination.deletingLastPathComponent().appendingPathComponent("asset-list-expanded.png"), options: .atomic)
         }
-        let report: [String: Any] = ["passed": true, "networkStarted": false, "vaultOpened": false, "nativePointerEvents": true, "checks": ["default collapsed", "full header whitespace expands", "child action stays expanded", "refresh retains expansion", "live language switch retains expansion", "chevron collapses", "actual portfolio list expands network holdings"]]
+        let healthy = model.local.assetBalances
+        model.local.assetBalances = balances.map { snapshot in
+            var failed = snapshot
+            failed.error = L("balance.throttled")
+            return failed
+        }
+        wait(0.4, host: listHost)
+        try require(listGeometry.frames["assets.rpc.1"] != nil && listGeometry.frames["assets.rpc.56"] != nil, "assets.rpc.showFailedNetworks")
+        model.local.assetBalances = healthy
+        wait(0.4, host: listHost)
+        try require(listGeometry.frames["assets.rpc.1"] == nil && listGeometry.frames["assets.rpc.56"] == nil, "assets.rpc.clearRecovered")
+        let report: [String: Any] = ["passed": true, "networkStarted": false, "vaultOpened": false, "nativePointerEvents": true, "checks": ["network-specific failures appear", "recovered networks leave the failure list", "default collapsed", "full header whitespace expands", "child action stays expanded", "refresh retains expansion", "live language switch retains expansion", "chevron collapses", "actual portfolio list expands network holdings"]]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: destination, options: .atomic)
     }
     private static func requireGroup(_ queries: [AssetQuery]) throws -> PortfolioAssetGroup {
@@ -163,8 +181,8 @@ private struct InteractionFrames: PreferenceKey {
         var body: some View {
             VStack {
                 ScrollView { MnemonicInputGrid(draft: $state.draft).disabled(state.disabled) }.frame(height: 340)
-                TextField(L("message.leave_blank_for_no_passphrase"), text: .constant(""))
-            }.padding(30).buttonStyle(SecondaryButton())
+                WalletSecureInput(L("message.leave_blank_for_no_passphrase"), text: .constant(""))
+            }.padding(30).walletControls()
         }
     }
     static func runMnemonic(to destination: URL) throws {
@@ -193,7 +211,7 @@ private struct InteractionFrames: PreferenceKey {
             return editor
         }
         let first = try word(0)
-        try require(fields(host).filter { $0 is NSSecureTextField }.count == 12, "mnemonic.twelveSecureCells")
+        try require(fields(host).filter { $0 is NSSecureTextField && $0.identifier?.rawValue.hasPrefix("mnemonic.word.") == true }.count == 12, "mnemonic.twelveSecureCells")
         try require(try frame("mnemonic.cell.0", in: geometry).height >= 44, "mnemonic.cellHitHeight")
         try click(try frame("mnemonic.cell.0", in: geometry), fraction: 0.92, host: host)
         try require(first.currentEditor() != nil, "mnemonic.cellWhitespaceFocusesInput")
@@ -219,7 +237,7 @@ private struct InteractionFrames: PreferenceKey {
         let paste = try editor(4)
         paste.insertText(phrase.uppercased().replacingOccurrences(of: " ", with: "\n"), replacementRange: NSRange(location: NSNotFound, length: 0)); settle(host)
         try require(state.draft.count == 24 && state.draft.isValid, "mnemonic.nativeCompletePhraseInsertion")
-        try require(fields(host).filter { $0 is NSSecureTextField }.count == 24, "mnemonic.twentyFourSecureCells")
+        try require(fields(host).filter { $0 is NSSecureTextField && $0.identifier?.rawValue.hasPrefix("mnemonic.word.") == true }.count == 24, "mnemonic.twentyFourSecureCells")
         let saved = state.draft
         for language in [WalletLanguage.simplifiedChinese, .english] {
             WalletLanguage.select(language); settle(host)
@@ -252,7 +270,7 @@ private struct InteractionFrames: PreferenceKey {
                                     "clipboardRead": false, "fixtures": "BIP39 public zero-entropy vectors"]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: destination, options: .atomic)
     }
-    private static let hoverIDs = ["hover.row", "hover.selected", "hover.secondary", "hover.primary", "hover.warning", "hover.icon", "disclosure.header"]
+    nonisolated private static let hoverIDs = ["hover.row", "hover.selected", "hover.secondary", "hover.primary", "hover.warning", "hover.icon", "disclosure.header"]
     private final class Fixture: ObservableObject {
         @Published var expanded = false
         @Published var value = ""
@@ -262,15 +280,185 @@ private struct InteractionFrames: PreferenceKey {
     }
     private final class Geometry { var frames: [String: CGRect] = [:] }
     private final class LanguageProbe { var labels: [String: String] = [:] }
+    private static func checkShortMenu(title: String, options: [WalletChoice], selected: Int,
+                                       capture: (NSView) throws -> Void) throws {
+        try require(options.count >= 2 && options.count <= 5, "choice.shortFixture")
+        let geometry = Geometry()
+        var picked: String?
+        let menu = WalletChoiceList(title: title, selection: options[selected].id, options: options, assetChain: nil) { picked = $0 }
+        let size = NSSize(width: 356, height: CGFloat(options.count) * 42 + 52)
+        let (window, host) = makeHost(menu, size: size, geometry: geometry)
+        defer { window.orderOut(nil) }
+        let list = try frame("choice.rows", in: geometry)
+        let stride = list.height / CGFloat(options.count)
+        let panel = try pixel(CGPoint(x: list.minX - 5, y: list.midY), host: host)
+        for index in options.indices {
+            let y = list.minY + (CGFloat(index) + 0.5) * stride
+            // A focused parent used to draw a bright ring across every row.
+            let edge = try pixel(CGPoint(x: list.minX + 0.5, y: y), host: host)
+            let fill = try pixel(CGPoint(x: list.minX + 6, y: y), host: host)
+            try require(edge.max()! < 0.45, "choice.noInheritedRing")
+            try require(index == selected ? distance(fill, panel) > 0.04 : distance(fill, panel) < 0.02, "choice.onlyCheckedRowTinted")
+        }
+        try capture(host)
+        let other = selected == 0 ? 1 : 0
+        let row = CGRect(x: list.minX, y: list.minY + CGFloat(other) * stride, width: list.width, height: stride)
+        try click(row, fraction: 0.88, host: host)
+        try require(picked == options[other].id, "choice.shortMenuSelection")
+    }
+
+    static func runTradeForms(to destination: URL) throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        WalletLocalization.useInMemoryLanguagePreferencesForVerification(.simplifiedChinese)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        for id in [UInt64(1), TronAddress.chainID] {
+            let model = AppModel(previewMode: true), geometry = Geometry(), labels = LanguageProbe()
+            let evm = id == 1
+            let fixture = "0x000000000000000000000000000000000000dEaD"
+            let owner = try evm ? fixture : TronAddress.base58(fixture)
+            let profile = evm ? "evm" : "tron"
+            let wallet = WalletSummary(name: L("message.ui_preview_watch_only_wallet"), address: owner, kind: .watch, accounts: [WalletAccount(profileID: profile, address: owner)])
+            model.wallets = [wallet]; model.walletID = wallet.id; model.chainID = id; model.profileID = profile; model.selectionChanged()
+            let view = evm ? AnyView(DexSwapView()) : AnyView(TronDexSwapView())
+            let size = NSSize(width: 620, height: 820)
+            let (window, host) = makeHost(view.environmentObject(model), size: size, geometry: geometry, languageProbe: labels)
+            defer { window.orderOut(nil) }
+            func capture(_ view: NSView, _ name: String) throws {
+                guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw WalletError.invalid("Snapshot unavailable") }
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                try bitmap.representation(using: .png, properties: [:])?.write(to: destination.appendingPathComponent(profile + "-" + name + ".png"))
+            }
+            let pair = labels.labels["trade.pair"] ?? ""
+            try require(pair.hasPrefix("native>") && pair != "native>native", "trade.initialPair")
+            try capture(host, "swap")
+            try click(try frame("trade.amount", in: geometry), host: host)
+            guard let editor = window.firstResponder as? NSTextView else { throw WalletError.invalid("trade.noEditor") }
+            let sample = "1234.005600"
+            for (index, character) in sample.enumerated() {
+                editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+                if index == 4 { model.discoveryCompleted += 1; settle(host) }
+            }
+            settle(host)
+            try require(window.firstResponder === editor, "trade.focusDuringRefresh")
+            try require(editor.string == sample, "trade.nativeTextDuringRefresh")
+            try require(labels.labels["trade.typed"] == sample, "trade.bindingDuringRefresh." + String(labels.labels["trade.typed"]?.count ?? -1))
+            try click(try frame("trade.reverse", in: geometry), host: host)
+            try require(labels.labels["trade.typed"] == "", "trade.clearOnReverse")
+            try require(labels.labels["trade.pair"] == String(pair.dropFirst(7)) + ">native", "trade.reverse")
+            WalletLanguage.select(.english); settle(host)
+            try require(labels.labels["trade.pair"] == String(pair.dropFirst(7)) + ">native", "trade.keepPair")
+            try capture(host, "reverse")
+            WalletLanguage.select(.simplifiedChinese)
+            let (bridgeWindow, bridgeHost) = makeHost(BridgeView().environmentObject(model), size: size, geometry: Geometry())
+            defer { bridgeWindow.orderOut(nil) }
+            try capture(bridgeHost, "bridge")
+            if evm {
+                let wallets = [WalletChoice(id: "", title: L("message.select_wallet"))] +
+                    ["Alpha", "Beta", "Gamma"].map { WalletChoice(id: $0, title: $0) }
+                try checkShortMenu(title: L("message.wallet"), options: wallets, selected: 1) { try capture($0, "wallet-menu") }
+                let routes = WalletChoice.bridgeRoutes(on: id, chains: model.local.chains)
+                try checkShortMenu(title: L("message.direct_route"), options: routes, selected: 0) { try capture($0, "protocol-menu") }
+            }
+            let choices = WalletChoice.assets(model.chain, tokens: model.tokens)
+            guard let usdt = choices.first(where: { $0.title == "USDT" }) else { throw WalletError.invalid("choice.missing") }
+            let menuGeometry = Geometry()
+            var picked: String?
+            let menu = WalletChoiceList(title: L("message.receive_asset"), selection: "native", options: choices, assetChain: model.chain) { picked = $0 }
+            let (menuWindow, menuHost) = makeHost(menu, size: NSSize(width: 356, height: 376), geometry: menuGeometry)
+            defer { menuWindow.orderOut(nil) }
+            try click(try frame("choice.search", in: menuGeometry), host: menuHost)
+            guard let searchEditor = menuWindow.firstResponder as? NSTextView else { throw WalletError.invalid("choice.noEditor") }
+            searchEditor.insertText("usdt", replacementRange: NSRange(location: NSNotFound, length: 0))
+            settle(menuHost)
+            try require(menuGeometry.frames["choice.native"] == nil, "choice.filtered")
+            try capture(menuHost, "menu")
+            try click(try frame("choice." + usdt.id, in: menuGeometry), fraction: 0.8, host: menuHost)
+            try require(picked == usdt.id && usdt.matches(usdt.detail), "choice.pickByID")
+            try require(model.local.activities.isEmpty && !model.gate.isReady, "trade.offline")
+        }
+    }
+    static func runTronPreparation(to destination: URL) throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        WalletLocalization.useInMemoryLanguagePreferencesForVerification(.english)
+        let model = AppModel(previewMode: true), geometry = Geometry(), labels = LanguageProbe()
+        let chain = NetworkCatalog.nativeChains.first { $0.family == .tron }!
+        let owner = try TronAddress.base58("0x000000000000000000000000000000000000dEaD")
+        let wallet = WalletSummary(name: L("message.ui_preview_watch_only_wallet"), address: owner, kind: .watch, accounts: [WalletAccount(profileID: "tron", address: owner)])
+        model.wallets = [wallet]; model.walletID = wallet.id; model.chainID = chain.id; model.selectionChanged()
+        let intent = try TronDexAuthorization(chain: chain, sender: owner, input: ContractPresetCatalog.on(chain).first { $0.symbol == "USDT" }!.token, amount: "1", mode: .smart)
+        let (window, host) = makeHost(TronDexSwapView(verification: intent).environmentObject(model), size: NSSize(width: 680, height: 980), geometry: geometry, languageProbe: labels)
+        defer { window.orderOut(nil) }
+        try require(labels.labels["tron.auth.stage"] == "waiting" && labels.labels["tron.auth.quote"] == "false", "tronPreparation.waitingWithoutQuote")
+        WalletLanguage.select(.simplifiedChinese); settle(host)
+        try require(labels.labels["tron.auth.progress"] == L("tron.auth_waiting"), "tronPreparation.liveTranslation")
+        let pause = try frame("tron.auth.pause", in: geometry)
+        try require(pause.minY >= 0 && pause.maxY <= host.bounds.height && pause.height >= 36, "tronPreparation.pauseAlwaysVisible")
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: destination.deletingLastPathComponent().appendingPathComponent("waiting.png"))
+        }
+        try click(pause, fraction: 0.8, host: host)
+        try require(labels.labels["tron.auth.progress"] == L("tron.auth_paused") && labels.labels["tron.auth.stage"] == "waiting", "tronPreparation.pauseKeepsOriginalTransaction")
+        _ = try frame("tron.auth.resume", in: geometry)
+        try click(try frame("tron.auth.reset", in: geometry), host: host)
+        try require(labels.labels["tron.auth.stage"] == "idle" && labels.labels["tron.auth.quote"] == "false", "tronPreparation.resetClearsDraftWithoutQuote")
+        try require(model.local.activities.isEmpty && !model.gate.isReady, "tronPreparation.noNetworkOrTransactions")
+        let report: [String: Any] = ["passed": true, "pauseVisibleWithoutScrolling": true, "nativePointerEvents": true,
+                                    "liveLanguageSwitch": true, "pauseRetainsSavedHash": true, "resumeControlPresent": true,
+                                    "quoteCreatedWhileWaiting": false, "vaultOpened": false, "networkStarted": false, "signedOrBroadcast": false,
+                                    "fixtures": "public watch-only burn address and constructed pending hash"]
+        try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: destination, options: .atomic)
+    }
+    /// Exercise only our own view hierarchy with public burn addresses. No vault or network.
+    static func runContractForms(to destination: URL) throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        try? FileManager.default.removeItem(at: destination)
+        WalletLocalization.useInMemoryLanguagePreferencesForVerification(.english)
+        let model = AppModel(previewMode: true), geometry = Geometry(), probe = LanguageProbe()
+        let address = "0x000000000000000000000000000000000000dEaD"
+        let accounts = [WalletAccount(profileID: "evm", address: address), WalletAccount(profileID: "tron", address: try TronAddress.base58(address))]
+        let wallet = WalletSummary(name: L("message.ui_preview_watch_only_wallet"), address: address, kind: .watch, accounts: accounts)
+        model.wallets = [wallet]; model.walletID = wallet.id; model.chainID = 1; model.selectionChanged()
+        let (window, host) = makeHost(ContractCallView().environmentObject(model), size: NSSize(width: 720, height: 940), geometry: geometry, languageProbe: probe)
+        defer { window.orderOut(nil) }
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for chainID in [UInt64(1), TronAddress.chainID] {
+            model.chainID = chainID; model.selectionChanged(); settle(host)
+            let preset = ContractPresetCatalog.on(model.chain).first!
+            try require(probe.labels["contract.target"] == preset.contract, "contract.pinnedTarget")
+            try require(probe.labels["contract.selected"] == "balanceOf(address)" && probe.labels["contract.argument_count"] == "1", "contract.defaultBalanceForm.\(chainID).\(probe.labels["contract.selected"] ?? "missing").\(probe.labels["contract.argument_count"] ?? "missing")")
+            try click(try frame("contract.function_browser", in: geometry), fraction: 0.8, host: host)
+            try click(try frame("contract.function.approve(address,uint256)", in: geometry), fraction: 0.8, host: host)
+            wait(0.3, host: host)
+            try require(probe.labels["contract.selected"] == "approve(address,uint256)" && probe.labels["contract.argument_count"] == "2", "contract.fullRowFunctionSelection")
+            let viewport = try frame("contract.scroll", in: geometry)
+            for index in 0..<2 {
+                let argument = try frame("contract.argument." + String(index), in: geometry)
+                try require(argument.minY >= viewport.minY && argument.maxY <= viewport.maxY, "contract.parametersVisibleAfterSelection.\(index).\(viewport).\(argument)")
+            }
+            WalletLanguage.select(.simplifiedChinese); settle(host)
+            try require(probe.labels["contract.selected"] == "approve(address,uint256)" && probe.labels["contract.argument_count"] == "2", "contract.languagePreservesForm")
+            try require(probe.labels["contract.hint"] == L("contract.interface_notice"), "contract.liveTranslation")
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw WalletError.invalid(L("message.ui_check_window_missing")) }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: destination.deletingLastPathComponent().appendingPathComponent(chainID == 1 ? "evm-contract-form.png" : "tron-contract-form.png"))
+            WalletLanguage.select(.english); settle(host)
+        }
+        let report: [String: Any] = ["passed": true, "networks": ["Ethereum", "TRON"], "pinnedTargets": true, "dynamicParameters": true,
+                                    "fullRowPointerSelection": true, "parametersVisibleAfterSelection": true, "liveLanguagePreservesForm": true, "vaultOpened": false, "networkStarted": false,
+                                    "fixtures": "public burn addresses only"]
+        try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: destination, options: .atomic)
+    }
     private struct LanguageDraft: View {
         @ViewState private var draft = "1.2345"
         @ViewState private var identity = UUID()
         var body: some View {
             HStack {
                 Text(AccountProfile.find("monero.ledger")!.name).i18nLabel("profile", AccountProfile.find("monero.ledger")!.name)
-                TextField(L("message.local_field"), text: $draft)
+                WalletInput(L("message.local_field"), text: $draft)
                 Button(L("message.inner_action")) { draft = "9.8765" }.interactionFrame("language.edit")
-            }.padding(14).buttonStyle(SecondaryButton())
+            }.padding(14).walletControls()
                 .preference(key: I18nLabels.self, value: ["draft": draft, "identity": identity.uuidString,
                                                          "profile": AccountProfile.find("monero.ledger")!.name])
         }
@@ -309,14 +497,14 @@ private struct InteractionFrames: PreferenceKey {
         var body: some View {
             VStack(alignment: .leading, spacing: 16) {
                 DisclosureGroup(isExpanded: $state.expanded) {
-                    TextField(L("message.local_field"), text: $state.value).interactionFrame("field")
+                    WalletInput(L("message.local_field"), text: $state.value).interactionFrame("field")
                     Button(L("message.inner_action")) { state.count += 1 }.interactionFrame("inner")
                 } label: { Text(L("message.advanced_settings_check")) }
                 .disabled(state.disabled)
                 IconButton(symbol: "doc.on.doc", title: L("message.test_copy_button")) { state.count += 1 }.interactionFrame("icon")
                 ActionFlow { ForEach(0..<6) { index in Button(L("message.action_button_0", index + 1)) { state.count += 1 }.interactionFrame("flow.\(index)") } }
                 Spacer()
-            }.padding(24).buttonStyle(SecondaryButton()).disclosureGroupStyle(WalletDisclosureStyle())
+            }.padding(24).walletControls()
         }
     }
     private struct HoverControls: View {
@@ -331,7 +519,7 @@ private struct InteractionFrames: PreferenceKey {
                 IconButton(symbol: "doc.on.doc", title: L("message.icon_button")) {}.interactionFrame("hover.icon").environment(\.hoverProbe, state.hover["hover.icon"])
                 DisclosureGroup(L("message.details_heading")) { Text(L("message.details")) }.environment(\.hoverProbe, state.hover["disclosure.header"])
                 Spacer()
-            }.padding(24).buttonStyle(SecondaryButton()).disclosureGroupStyle(WalletDisclosureStyle()).disabled(state.disabled)
+            }.padding(24).walletControls().disabled(state.disabled)
         }
     }
     static func runHover(to destination: URL) throws {
@@ -355,7 +543,9 @@ private struct InteractionFrames: PreferenceKey {
             probe.send(false)
             wait(0.35, host: host)
             let rect = try frame(id, in: geometry)
-            let point = NSPoint(x: rect.minX + (id == "hover.icon" ? 5 : rect.width * 0.7), y: rect.midY)
+            // Sample the inner padding. A centered long translation can put a
+            // foreground glyph at 70% of the button width.
+            let point = NSPoint(x: rect.minX + 6, y: rect.midY)
             let idle = try pixel(point, host: host)
             probe.send(true)
             wait(0.35, host: host)
@@ -454,6 +644,8 @@ private struct InteractionFrames: PreferenceKey {
         }
         try require(state.count == 8, L("message.all_six_wrapped_buttons_respond_independently_once"))
         checks.append("action flow: six independent clicks, wraps at 360 pt viewport, no overflow")
+        try checkFormControls()
+        checks.append("form controls: padding focus, multiline editing, secure input, typed selections and disabled actions")
         try checkClipboardFeedback()
         checks.append("clipboard: native icon and text clicks copy to a private test pasteboard and show temporary confirmation")
         state.disabled = false; settle(controlsHost)
@@ -464,6 +656,69 @@ private struct InteractionFrames: PreferenceKey {
         let report: [String: Any] = ["version": "0.10.1", "networkStarted": false, "vaultOpened": false, "nativePointerEvents": true, "checks": checks, "passed": true]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: destination, options: .atomic)
     }
+    private struct FormControls: View {
+        @ObservedObject var state: Fixture
+        @ViewState private var secret = ""
+        var body: some View {
+            VStack(spacing: 12) {
+                WalletInput(L("message.local_field"), text: $state.value).interactionFrame("input")
+                WalletSecureInput(L("message.vault_password"), text: $secret).interactionFrame("secure")
+                WalletEditor(text: $state.value).frame(height: 80).interactionFrame("editor")
+                WalletSegments(title: L("message.scope"), selection: $state.count, options: [
+                    (0, L("message.pending")), (1, L("message.history"))
+                ], probe: { "scope." + String($0) })
+                Toggle(L("message.with_balance_only"), isOn: $state.expanded).interactionFrame("toggle")
+            }.disabled(state.disabled).padding(20).walletControls()
+        }
+    }
+
+    private static func checkFormControls() throws {
+        let state = Fixture(), geometry = Geometry()
+        let (window, host) = makeHost(FormControls(state: state), size: NSSize(width: 360, height: 420), geometry: geometry)
+        defer { window.orderOut(nil) }
+        for id in ["input", "secure"] {
+            let area = try frame(id, in: geometry)
+            try require(area.height >= 40 && area.width >= 310, "form.fieldSize." + id)
+            try click(area, fraction: 0.015, host: host)
+            guard let editor = window.firstResponder as? NSTextView else { throw WalletError.invalid("form.paddingFocus." + id) }
+            if id == "input" {
+                editor.insertText("42", replacementRange: NSRange(location: NSNotFound, length: 0))
+                settle(host)
+                try require(state.value == "42", "form.inputBinding")
+            } else {
+                try require((editor.delegate is NSSecureTextField) || (editor.superview?.superview is NSSecureTextField)
+                            || String(describing: type(of: editor)).localizedCaseInsensitiveContains("secure"), "form.maskedEditor")
+            }
+        }
+        let previous = window.firstResponder
+        try click(try frame("editor", in: geometry), host: host)
+        try require(window.firstResponder !== previous, "form.editorFocusChange")
+        guard let editor = window.firstResponder as? NSTextView else { throw WalletError.invalid("form.editorFocus") }
+        try require(editor.string == "42", "form.editorInitialValue")
+        editor.insertText("first\nsecond", replacementRange: NSRange(location: 0, length: 2))
+        settle(host)
+        try require(state.value == "first\nsecond", "form.multiline")
+        let second = try frame("scope.1", in: geometry), toggle = try frame("toggle", in: geometry)
+        try click(second, fraction: 0.91, host: host)
+        try click(toggle, fraction: 0.83, host: host)
+        try require(state.count == 1 && state.expanded, "form.toggleAndSegment")
+        state.disabled = true; settle(host)
+        try click(try frame("scope.0", in: geometry), host: host)
+        try click(toggle, host: host)
+        try require(state.count == 1 && state.expanded, "form.disabled")
+
+        var selected: Int? = 5
+        let field = WalletChoiceField(title: L("message.refresh_interval"),
+                                      value: Binding(get: { selected }, set: { selected = $0 }),
+                                      choices: [(nil, "none", "—"), (5, "five", "5")])
+        field.selection = "stale"
+        try require(selected == 5, "form.unknownID")
+        field.selection = "none"
+        try require(selected == nil, "form.clearSelection")
+        field.selection = "five"
+        try require(selected == 5, "form.typedSelection")
+    }
+
     private static func checkClipboardFeedback() throws {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
@@ -472,7 +727,7 @@ private struct InteractionFrames: PreferenceKey {
             let geometry = Geometry(), labels = LanguageProbe()
             let presentation = iconOnly ? "icon" : "text"
             let button = ClipboardCopyButton(text: fixture, title: L("message.copy_address"), iconOnly: iconOnly, pasteboard: pasteboard)
-                .buttonStyle(SecondaryButton())
+                .walletControls()
                 .interactionFrame("clipboard.button")
             let (window, host) = makeHost(button, size: NSSize(width: 240, height: 120), geometry: geometry, languageProbe: labels)
             defer { window.orderOut(nil) }

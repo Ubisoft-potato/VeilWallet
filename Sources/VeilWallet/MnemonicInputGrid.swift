@@ -18,13 +18,13 @@ struct MnemonicInputGrid: View {
                 Button { revealed.toggle() } label: {
                     Label(L(revealed ? "mnemonic.hide_words" : "mnemonic.show_words"), systemImage: revealed ? "eye.slash" : "eye")
                         .font(.system(size: 11)).padding(.horizontal, 4).frame(minHeight: 32).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(Color.veilAccent).font(.system(size: 11))
+                }.buttonStyle(RowButtonStyle(cornerRadius: 8)).foregroundStyle(Color.veilAccent).font(.system(size: 11))
                     .interactionFrame("mnemonic.reveal")
             }
             HStack(spacing: 8) {
-                Picker(L("message.word_count"), selection: Binding(get: { draft.count }, set: selectCount)) {
-                    ForEach(MnemonicImportDraft.supportedCounts, id: \.self) { count in Text(L("mnemonic.word_count", count)).tag(count) }
-                }.labelsHidden().frame(width: 136)
+                WalletChoiceField(title: L("message.word_count"), value: Binding(get: { draft.count }, set: selectCount),
+                                  choices: MnemonicImportDraft.supportedCounts.map { ($0, String($0), L("mnemonic.word_count", $0)) },
+                                  showTitle: false).frame(width: 136)
                 Spacer(minLength: 0)
                 Button { paste() } label: { Label(L("mnemonic.paste_phrase"), systemImage: "doc.on.clipboard") }
                 IconButton(symbol: "trash", title: L("mnemonic.clear")) { draft.clear(); inputError = nil; focused = 0 }
@@ -70,9 +70,8 @@ struct MnemonicInputGrid: View {
                 .id(revealed)
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 24)
         }.padding(.horizontal, 11).frame(maxWidth: .infinity, minHeight: 44)
-            .background(Color.veilPanel, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(invalid ? Color.orange.opacity(0.8) : focused == index ? .veilFocus : .veilBorder, lineWidth: focused == index ? 1.5 : 1).allowsHitTesting(false))
-            .contentShape(Rectangle()).onTapGesture { focused = index }.interactionFrame("mnemonic.cell.\(index)")
+            .modifier(InputSurface(focused: focused == index, invalid: invalid))
+            .contentShape(Rectangle()).onTapGesture { if isEnabled { focused = index } }.interactionFrame("mnemonic.cell.\(index)")
     }
     private func selectCount(_ count: Int) {
         guard !draft.wouldDiscardWords(resizingTo: count) else { pendingCount = count; return }

@@ -6,8 +6,11 @@ public struct AssetQuery: Identifiable, Sendable {
     public let chain: Chain
     public let account: WalletAccount
     public let token: Token?
-    public init(walletID: UUID, chain: Chain, account: WalletAccount, token: Token? = nil) { self.walletID = walletID; self.chain = chain; self.account = account; self.token = token }
-    public var id: String { walletID.uuidString + ":" + String(chain.id) + ":" + account.profileID + ":" + (token?.id ?? "native") }
+    public let id: String
+    public init(walletID: UUID, chain: Chain, account: WalletAccount, token: Token? = nil) {
+        self.walletID = walletID; self.chain = chain; self.account = account; self.token = token
+        id = walletID.uuidString + ":" + String(chain.id) + ":" + account.profileID + ":" + (token?.id ?? "native")
+    }
     public var symbol: String { token?.symbol ?? chain.symbol }
     public var decimals: Int { token?.decimals ?? chain.decimals }
     public var automatic: Bool { chain.configured && chain.family != .monero && chain.family != .nostr && chain.profileKeys.contains(account.profileID) && account.isBound && account.supportsPublicBalanceQuery && (token == nil || token?.chainID == chain.id) }
@@ -25,15 +28,45 @@ public struct AssetBalanceSnapshot: Codable, Identifiable, Sendable {
     public var updatedAt: Date?
     public var attemptedAt: Date
     public var error: String?
+    public var retryAt: Date?
+    public var failureCount: Int?
+    public func needsRefresh(at now: Date, interval: TimeInterval) -> Bool {
+        if now < attemptedAt { return true }
+        if error != nil, let retryAt { return now >= retryAt }
+        return now.timeIntervalSince(attemptedAt) >= interval
+    }
+    public mutating func scheduleRetry(_ cause: WalletError, previous: AssetBalanceSnapshot?) {
+        let count = min(6, max(0, previous?.failureCount ?? 0)) + 1
+        failureCount = count
+        let delay = min(900, 45 * (1 << (count - 1)))
+        switch cause {
+        case .rateLimited(let seconds): retryAt = attemptedAt.addingTimeInterval(Double(max(seconds, delay)))
+        case .transport, .http(408), .http(429), .http(500), .http(502), .http(503), .http(504), .rpcRejected(429):
+            retryAt = attemptedAt.addingTimeInterval(Double(delay))
+        default: break
+        }
+    }
     public var balance: BigUInt? { amount.flatMap { BigUInt($0) } }
     public init(query: AssetQuery, balance: BigUInt?, error: String? = nil, previous: AssetBalanceSnapshot? = nil) {
-        id = query.id; walletID = query.walletID; chainID = query.chain.id; profileID = query.account.profileID; sender = query.account.networkAddress; tokenID = query.token?.id; endpoint = query.chain.rpcURL; decimals = query.decimals; attemptedAt = Date(); self.error = error
+        id = query.id; walletID = query.walletID; chainID = query.chain.id; profileID = query.account.profileID; sender = query.account.networkAddress; tokenID = query.token?.id; endpoint = query.chain.balanceNetwork.rpcURL; decimals = query.decimals; attemptedAt = Date(); self.error = error
         let validPrevious = previous?.matches(query) == true ? previous : nil
         amount = balance.map(String.init) ?? validPrevious?.amount; updatedAt = balance == nil ? validPrevious?.updatedAt : attemptedAt
     }
-    public func matches(_ query: AssetQuery) -> Bool { id == query.id && sender == query.account.networkAddress && endpoint == query.chain.rpcURL && tokenID == query.token?.id && decimals == query.decimals }
+    public func matches(_ query: AssetQuery) -> Bool { id == query.id && sender == query.account.networkAddress && endpoint == query.chain.balanceNetwork.rpcURL && tokenID == query.token?.id && decimals == query.decimals }
 }
 public enum PortfolioPlanner {
+    /// Preserve the planner's priority order and keep a single task per account.
+    public static func batches(_ jobs: [AssetQuery]) -> [[AssetQuery]] {
+        var result: [[AssetQuery]] = []
+        for job in jobs {
+            if let previous = result.last?.first, previous.walletID == job.walletID,
+               previous.chain == job.chain, previous.account.profileID == job.account.profileID,
+               previous.account.networkAddress == job.account.networkAddress {
+                result[result.count - 1].append(job)
+            } else { result.append([job]) }
+        }
+        return result
+    }
     public static let commonEVM: Set<UInt64> = [1, 56, 137, 42161, 10, 8453, 43114, 324, 59144, 534352, 5000, 100, 80094, 146, 999, 196]
     public static func queries(wallet: WalletSummary, chains: [Chain], customTokens: [Token], scope: AssetScanScope, selectedChain: UInt64, selectedProfile: String) -> [AssetQuery] {
         let tokens = TokenCatalog.merged(with: customTokens)

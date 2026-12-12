@@ -46,10 +46,21 @@ struct EVMNetworkTests {
         old.rpcURL = "https://user-node.example/rpc"
         #expect(NetworkCatalog.mergeDefaults(into: [old]).first?.rpcURL == old.rpcURL)
         #expect(NetworkCatalog.mergeDefaults(into: migrated) == migrated)
-        var ethereum = network(1); ethereum.rpcURL = "https://ethereum-rpc.publicnode.com"
+        var ethereum = network(1)
+        #expect(ethereum.rpcURL == EVMNetworkSupport.ethereumPublicNode)
+        ethereum.rpcURL = "https://eth.drpc.org"
         #expect(NetworkCatalog.mergeDefaults(into: [ethereum]).first?.rpcURL == "https://eth.drpc.org")
         ethereum.rpcURL = "https://custom-ethereum.example/rpc"
         #expect(NetworkCatalog.mergeDefaults(into: [ethereum]).first?.rpcURL == ethereum.rpcURL)
+    }
+
+    @Test func manuallySelectedLegacyRPCSurvivesReload() throws {
+        for (id, endpoint) in [(UInt64(1), "https://ethereum-rpc.publicnode.com"), (TronAddress.chainID, "https://api.trongrid.io")] {
+            var chain = network(id)
+            chain.selectRPC(endpoint)
+            let decoded = try JSONDecoder().decode(Chain.self, from: JSONEncoder().encode(chain))
+            #expect(NetworkCatalog.mergeDefaults(into: [decoded]).first?.rpcURL == endpoint)
+        }
     }
 
     @Test func collidingETHWChainIDRequiresGenesis() async throws {

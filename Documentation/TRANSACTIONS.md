@@ -1,6 +1,6 @@
 # Transaction management
 
-The Transactions sidebar shows locally initiated and previously saved records. Filter pending/history, search hash/recipient/nonce, inspect groups and refresh the selected network. Optional 30-second polling runs only while this page is visible and stops on lock. No complete address-history index or archive upload is used.
+The Transactions sidebar shows locally initiated and previously saved records. Filter pending/history, search hash/recipient/nonce, inspect groups and refresh the selected network. Manual refresh prioritizes unresolved groups, then recent history, with up to 50 distinct groups per pass. A failed group is reported without interrupting checks for the rest. Optional 30-second polling checks unresolved source transactions only while this page is visible and stops on lock. Bridge delivery has a separate manual check. Search also matches the bridge recipient, GUID and destination hash. No complete address-history index or archive upload is used.
 
 ## Capabilities
 

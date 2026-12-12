@@ -7,6 +7,18 @@ struct VeilWalletApp: App {
     @StateObject private var model = AppModel()
     init() {
         #if DEBUG
+        if let index = CommandLine.arguments.firstIndex(of: "--verify-trade-forms"), CommandLine.arguments.count > index + 1 {
+            do { try UIInteractionChecks.runTradeForms(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])); exit(0) }
+            catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--verify-tron-preparation"), CommandLine.arguments.count > index + 1 {
+            do { try UIInteractionChecks.runTronPreparation(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])); exit(0) }
+            catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--verify-contract-forms"), CommandLine.arguments.count > index + 1 {
+            do { try UIInteractionChecks.runContractForms(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])); exit(0) }
+            catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--verify-asset-groups"), CommandLine.arguments.count > index + 1 {
             do { try UIInteractionChecks.runAssetGroups(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])); exit(0) }
             catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }

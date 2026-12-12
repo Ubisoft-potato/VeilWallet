@@ -285,11 +285,13 @@ public actor VaultStore {
     }
     public func signNative(plan: NativeTransferPlan, walletID: UUID, password: String) throws -> NativeSignedTransfer {
         guard contents != nil else { throw WalletError.locked }
+        try plan.validateTronSwapTiming()
         guard !plan.isExpired, let profile = AccountProfile.find(plan.profileID), profile.family == plan.family else { throw WalletError.invalid(L("message.the_multichain_transaction_expired_or_the_account_does_not_match")) }
         let (disk, _, _) = try open(password: password)
         guard let record = disk.wallets.first(where: { $0.summary.id == walletID }), record.summary.canSign,
               let account = record.summary.allAccounts.first(where: { $0.profileID == plan.profileID }), account.networkAddress == plan.sender else { throw WalletError.invalid(L("message.the_selected_wallet_does_not_control_this_transfer_account")) }
         let key = try record.summary.kind == .privateKey ? record.material : privateKey(record, account: account).hexString
+        try plan.validateTronSwapTiming()
         let result = try MultichainCrypto.execute(.init(action: "transferSign", profile: profile, key: key, transfer: plan.payload))
         guard result.unsigned == plan.unsigned, let signed = result.signed, let hash = result.hash, !hash.isEmpty else { throw WalletError.invalid(L("message.the_signing_data_does_not_match_the_approved_transfer_preview")) }
         return NativeSignedTransfer(hash: hash, family: plan.family, chainID: plan.chainID, encoded: signed)

@@ -60,6 +60,18 @@ public struct TransactionRecord: Codable, Sendable {
     public var maySubmitAgain: Bool { !observation.phase.isFinal && (lastBroadcastAt.map { Date().timeIntervalSince($0) >= 30 } ?? true) }
 }
 public extension Activity {
+    mutating func applySourceObservation(_ observation: TransactionObservation) {
+        let priorHash = effectiveHash
+        transaction?.observation = observation
+        status = observation.phase.label
+        if priorHash != effectiveHash || observation.phase == .reorged {
+            bridge?.guid = nil
+            bridge?.destinationHash = nil
+            bridge?.invalidateDelivery()
+        } else if ![.confirmed, .replaced].contains(observation.phase) {
+            bridge?.invalidateDelivery()
+        }
+    }
     var phase: TransactionPhase? { transaction?.observation.phase }
     var effectiveHash: String { transaction?.observation.winningHash ?? hash }
     var statusLabel: String { transaction?.observation.phase.displayLabel ?? LK(status) }
@@ -67,6 +79,22 @@ public extension Activity {
         if let transaction { return !transaction.observation.phase.isFinal }
         if [WalletLocalization.legacy("receipt.confirmed"), WalletLocalization.legacy("receipt.failed")].contains(status) { return false }
         return !(TransactionPhase.allCases.first(where: { $0.label == status })?.isFinal ?? false)
+    }
+}
+
+public enum TransactionRefresh {
+    /// Input is newest first. Select groups before applying the limit so that
+    /// replacements and completed history cannot crowd out pending payments.
+    public static func batch(_ activities: [Activity], pendingOnly: Bool) -> [Activity] {
+        var seen = Set<UUID>()
+        let groups = activities.filter {
+            $0.phase != .discarded && seen.insert($0.transaction?.groupID ?? $0.id).inserted
+        }
+        let pending = groups.filter(\.isUnresolved).sorted {
+            ($0.transaction?.observation.checkedAt ?? $0.date) < ($1.transaction?.observation.checkedAt ?? $1.date)
+        }
+        let history = pendingOnly ? [] : groups.filter { !$0.isUnresolved }
+        return Array((pending + history).prefix(50))
     }
 }
 

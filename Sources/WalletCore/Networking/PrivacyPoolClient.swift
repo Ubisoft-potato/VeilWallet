@@ -40,6 +40,9 @@ public struct PrivacyPoolClient: Sendable {
         return try await rpc.prepareContract(sender: sender, invocation: call, purpose: .privacy(intent, call))
     }
     public func prepareWithdrawal(note: PrivacyNoteSummary, proof: PrivacyProof, sender: String) async throws -> TransactionPreview {
+        guard note.depositSender?.lowercased() != sender.lowercased() else {
+            throw WalletError.invalid(L("message.select_an_independent_signing_recipient_do_not_withdraw_directly_to"))
+        }
         guard let pool = note.pool, note.withdrawalHash == nil, proof.commitment == note.commitment,
               proof.publicSignals.count == 6, proof.publicSignals[0] == String(BigUInt(try Data(strictHex: proof.root))), proof.publicSignals[1] == String(BigUInt(try Data(strictHex: proof.nullifierHash))), proof.publicSignals[2] == String(BigUInt(try Data(strictHex: sender))),
               proof.publicSignals[3...5].allSatisfy({ $0 == "0" }) else { throw WalletError.invalid(L("message.direct_withdrawal_recipient_must_be_the_current_signing_account_without")) }

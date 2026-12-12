@@ -8,6 +8,8 @@ extension Color {
     static let veilAccent = Color(red: 0.72, green: 0.67, blue: 1)
     static let veilGreen = Color(red: 0.54, green: 0.88, blue: 0.70)
     static let veilControl = Color(red: 0.095, green: 0.10, blue: 0.13)
+    static let veilPlaceholder = Color.white.opacity(0.56)
+    static let veilControlBorder = Color(red: 0.23, green: 0.23, blue: 0.29)
     static let veilHover = Color(red: 0.125, green: 0.115, blue: 0.175)
     static let veilPressed = Color(red: 0.19, green: 0.16, blue: 0.27)
     static let veilSelection = Color(red: 0.135, green: 0.12, blue: 0.19)
@@ -35,12 +37,23 @@ struct Pill: View {
             .overlay(Capsule().stroke(color.opacity(0.17)))
     }
 }
+extension View {
+    func walletControls() -> some View {
+        buttonStyle(SecondaryButton())
+            .toggleStyle(WalletToggleStyle())
+            .disclosureGroupStyle(WalletDisclosureStyle())
+            .controlSize(.large)
+            .tint(.veilAccent)
+    }
+}
+
 struct PrimaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     var bodyColor: Color = .veilAccent
     func makeBody(configuration: Configuration) -> some View {
         ButtonSurface(kind: .primary, pressed: configuration.isPressed, cornerRadius: 11, primaryColor: bodyColor) {
             configuration.label.font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.veilBackground).padding(.horizontal, 20).padding(.vertical, 12).frame(minHeight: 44)
+                .foregroundStyle(enabled ? Color.veilBackground : Color.white.opacity(0.62)).padding(.horizontal, 20).padding(.vertical, 12).frame(minHeight: 44)
         }
     }
 }
@@ -56,6 +69,59 @@ struct RowButtonStyle: ButtonStyle {
     }
 }
 
+/// Opening a menu accents its outline without tinting the whole field.
+struct ChoiceFieldStyle: ButtonStyle {
+    let expanded: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        ButtonSurface(kind: .field, pressed: configuration.isPressed, selected: expanded, filled: true, cornerRadius: 10) {
+            configuration.label
+        }
+    }
+}
+
+/// The list can own keyboard focus. Only the cursor or an explicitly focused
+/// option should draw a ring, independently of the checked value.
+struct ChoiceOptionStyle: ButtonStyle {
+    let selected: Bool
+    let cursor: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        ButtonSurface(kind: .option, pressed: configuration.isPressed, selected: selected,
+                      cornerRadius: 8) {
+            configuration.label
+        }
+        .overlay {
+            if cursor {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.veilAccent.opacity(0.75), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+struct WalletToggleStyle: ToggleStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 9) {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(configuration.isOn ? Color.veilAccent : .veilControl)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(configuration.isOn ? Color.veilAccent : .secondary))
+                    .overlay {
+                        Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color.veilBackground).opacity(configuration.isOn ? 1 : 0)
+                    }
+                    .frame(width: 18, height: 18)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isOn)
+                configuration.label.font(.system(size: 13)).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.padding(.horizontal, 6).padding(.vertical, 6).frame(minHeight: 36)
+        }.buttonStyle(RowButtonStyle(cornerRadius: 8))
+            .accessibilityRepresentation { Toggle(configuration).toggleStyle(.checkbox) }
+    }
+}
+
 struct SecondaryButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         ButtonSurface(kind: .secondary, pressed: configuration.isPressed, cornerRadius: 10) {
@@ -65,7 +131,7 @@ struct SecondaryButton: ButtonStyle {
     }
 }
 
-private enum ButtonSurfaceKind { case row, secondary, primary }
+private enum ButtonSurfaceKind { case row, field, option, secondary, primary }
 
 /// Hover state belongs to this persistent View, rather than the ButtonStyle
 /// value that SwiftUI recreates when its configuration or parent changes.
@@ -82,6 +148,7 @@ private struct ButtonSurface<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var hovered = false
     private var highlighted: Bool { hovered && isEnabled }
+    private var showsFocus: Bool { isFocused && kind != .option && kind != .field }
     private var hoverAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: hovered ? 0.18 : 0.24) }
     var body: some View {
         content
@@ -89,18 +156,18 @@ private struct ButtonSurface<Content: View>: View {
                 RoundedRectangle(cornerRadius: cornerRadius).fill(fillColor)
                     .overlay(RoundedRectangle(cornerRadius: cornerRadius).fill(Color.black.opacity(kind == .primary && isEnabled ? (pressed ? 0.18 : (highlighted ? 0.06 : 0)) : 0)))
                     .animation(hoverAnimation, value: hovered)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selected)
+                    .animation(reduceMotion || kind == .option ? nil : .easeInOut(duration: 0.18), value: selected)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: pressed)
                     .allowsHitTesting(false)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius).stroke(borderColor, lineWidth: isFocused ? 2 : 1)
+                RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(borderColor, lineWidth: showsFocus ? 2 : 1)
                     .animation(hoverAnimation, value: hovered)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selected)
+                    .animation(reduceMotion || kind == .option ? nil : .easeInOut(duration: 0.18), value: selected)
                     .allowsHitTesting(false)
             }
             .contentShape(Rectangle())
-            .opacity(isEnabled ? 1 : 0.4)
+            .opacity(isEnabled || kind == .primary ? 1 : 0.58)
             .onContinuousHover { phase in
                 switch phase {
                 case .active: setHovered(true)
@@ -111,18 +178,21 @@ private struct ButtonSurface<Content: View>: View {
     }
     private func setHovered(_ inside: Bool) { if inside != hovered { hovered = inside } }
     private var fillColor: Color {
-        if kind == .primary { return primaryColor }
+        if kind == .primary { return isEnabled ? primaryColor : .veilSelection }
         if pressed && isEnabled { return .veilPressed }
+        if kind == .field && selected { return .veilControl }
         if selected { return highlighted ? .veilSelectionHover : .veilSelection }
         if highlighted { return .veilHover }
-        return kind == .secondary ? .veilControl : (filled ? .veilPanel : .clear)
+        return kind == .secondary || filled ? .veilControl : .clear
     }
     private var borderColor: Color {
-        if isFocused { return .veilFocus }
-        if kind == .primary { return .clear }
+        if kind == .option { return .clear }
+        if kind == .field && (selected || isFocused) { return .veilAccent.opacity(0.72) }
+        if showsFocus { return .veilFocus }
+        if kind == .primary { return isEnabled ? .clear : .veilControlBorder }
         if highlighted { return .veilHoverBorder }
         if selected { return .veilSelectionBorder }
-        return kind == .secondary || filled ? .veilBorder : .clear
+        return kind == .secondary || filled ? .veilControlBorder : .clear
     }
 }
 
@@ -160,7 +230,7 @@ struct IconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary).frame(width: 36, height: 36).contentShape(Rectangle())
+                .foregroundStyle(.secondary).frame(width: 40, height: 40).contentShape(Rectangle())
         }.buttonStyle(RowButtonStyle(filled: true, cornerRadius: 10))
             .accessibilityLabel(title).help(title)
     }
@@ -236,7 +306,7 @@ struct FieldLabel<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-            content.textFieldStyle(.roundedBorder)
+            content
         }
     }
 }

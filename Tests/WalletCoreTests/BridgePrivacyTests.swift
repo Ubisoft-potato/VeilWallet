@@ -88,6 +88,19 @@ struct BridgePrivacyTests {
             #expect(p.purpose.invocation?.arguments == [Ethereum.checksumAddress(q.source.contract), current == 0 ? "10000000" : "0"])
         }
     }
+    @Test func freshPreviewCannotExtendAnExpiredBridgeQuote() async throws {
+        let client = client(.init(allowance: 100_000_000))
+        let q = try await client.quote(sourceID: "stargate-usdt-eth", destinationID: "stargate-usdt-bsc", sender: bridgeOwner, recipient: bridgeOwner, amount: "10")
+        let stale = BridgeQuote(source: q.source, destination: q.destination, sender: q.sender, recipient: q.recipient, amount: q.amount,
+                                expectedDestination: q.expectedDestination, minimumDestination: q.minimumDestination, nativeFee: q.nativeFee,
+                                adminFeeBP: q.adminFeeBP, slippageBP: q.slippageBP, sourceOFT: q.sourceOFT, destinationOFT: q.destinationOFT,
+                                sendAmount: q.sendAmount, minimumLD: q.minimumLD, quotedAt: Date().addingTimeInterval(-91))
+        let call = try BridgeClient.evmInvocation(stale)
+        let tx = try EVMTransaction(chainID: 1, nonce: 0, maxPriorityFee: 1, maxFee: 10, gasLimit: 500_000, to: call.contract, value: call.nativeValue, data: call.data)
+        let preview = TransactionPreview(transaction: tx, sender: bridgeOwner, recipient: call.contract, amount: "0", symbol: "ETH", preparedAt: Date(), token: nil, additionalFees: .zero, purpose: .bridge(stale, call))
+        #expect(preview.isExpired)
+        await #expect(throws: WalletError.self) { try await client.prepareTransfer(stale) }
+    }
     @Test func bridgeFinalRevalidationRejectsFeeIncreaseAndChainMismatch() async throws {
         let c = client(.init(allowance: 100_000_000))
         let q = try await c.quote(sourceID: "allbridge-oft-eth", destinationID: "allbridge-oft-tron", sender: bridgeOwner, recipient: bridgeTronOwner, amount: "10")
@@ -139,9 +152,40 @@ struct BridgePrivacyTests {
         #expect(pending.label == L("message.source_confirmed_destination_receipt_unverified")); #expect(pending.record.destinationVerified != true)
         let delivered = try await good.status(record: record, sourceHash: sourceHash, destinationHash: destinationHash)
         #expect(delivered.record.destinationVerified == true)
+        #expect(delivered.record.delivered(for: sourceHash))
+        #expect(!delivered.record.delivered(for: destinationHash))
+        #expect(delivered.record.receivedAmount == "10000000000000000000")
+        let found = try await good.status(record: record, sourceHash: sourceHash, searchRecent: true)
+        #expect(found.record.destinationHash == destinationHash && found.record.destinationVerified == true)
+        let missing = BridgeClient(transport: BridgeReceiptRPC(problem: "empty"), chains: chains, isolation: "test")
+        let absent = try await missing.status(record: record, sourceHash: sourceHash, searchRecent: true)
+        #expect(absent.record.destinationHash == nil && absent.record.destinationVerified == false)
+        let slow = BridgeClient(transport: BridgeReceiptRPC(problem: "pending"), chains: chains, isolation: "test")
+        let waiting = try await slow.status(record: record, sourceHash: sourceHash, searchRecent: true)
+        #expect(waiting.record.destinationHash == destinationHash && waiting.record.destinationVerified == false)
+        #expect(try await good.status(record: waiting.record, sourceHash: sourceHash).record.destinationVerified == true)
+        for problem in ["removed", "duplicate", "range", "recipient", "amount", "guid", "reorg"] {
+            let client = BridgeClient(transport: BridgeReceiptRPC(problem: problem), chains: chains, isolation: "test")
+            await #expect(throws: WalletError.self) { try await client.status(record: record, sourceHash: sourceHash, searchRecent: true) }
+        }
         for problem in ["guid", "recipient", "amount"] {
             do { _ = try await BridgeClient(transport: BridgeReceiptRPC(problem: problem), chains: chains, isolation: "test").status(record: record, sourceHash: sourceHash, destinationHash: destinationHash); Issue.record("Unrelated destination delivery accepted") } catch {}
         }
+    }
+    @Test func incompleteHistoryCannotBeSavedOrUsedEvenWhenNoNewBlocksArrive() async throws {
+        let pool = PrivacyPoolCatalog.pools[0]
+        let node = PrivacyPoolClient(rpc: RPCClient(transport: PoolRPC(problem: "truncated"), chain: chains[0], isolation: "test"))
+        await #expect(throws: WalletError.self) {
+            try await node.synchronize(pool: pool, snapshot: nil) { _ in Issue.record("Saved a truncated final batch") }
+        }
+        var snapshot = PrivacyTreeSnapshot(pool: pool)
+        snapshot.scannedBlock = pool.deploymentBlock
+        snapshot.blockHash = "0x" + String(repeating: "aa", count: 32)
+        let saved = snapshot
+        await #expect(throws: WalletError.self) { try await node.synchronize(pool: pool, snapshot: saved) { _ in } }
+        snapshot.leaves = ["0x" + ContractABI.word(1).hexString]
+        let full = try await node.synchronize(pool: pool, snapshot: snapshot) { _ in Issue.record("Unexpected write") }
+        #expect(full.complete)
     }
     @Test func privacyDepositAndWithdrawalFailClosedOnChangedPoolState() async throws {
         let pool = PrivacyPoolCatalog.pools[0], chain = chains[0]
@@ -150,6 +194,9 @@ struct BridgePrivacyTests {
         let deposit = try await client.prepareDeposit(note: note, sender: bridgeOwner)
         #expect(deposit.transaction.value == (try pool.amount)); #expect(deposit.purpose.invocation?.signature == "deposit(bytes32)")
         let proof = PrivacyProof(commitment: note.commitment, nullifierHash: "0x" + ContractABI.word(2).hexString, root: "0x" + ContractABI.word(3).hexString, proof: "0x" + String(repeating: "01", count: 256), publicSignals: ["3", "2", "57005", "0", "0", "0"])
+        var sameAccount = note
+        sameAccount.depositSender = bridgeOwner.lowercased()
+        await #expect(throws: WalletError.self) { try await client.prepareWithdrawal(note: sameAccount, proof: proof, sender: bridgeOwner) }
         let withdrawal = try await client.prepareWithdrawal(note: note, proof: proof, sender: bridgeOwner)
         #expect(withdrawal.transaction.value == 0); #expect(withdrawal.purpose.invocation?.arguments[3] == bridgeOwner)
         for problem in ["spent", "root", "verifier", "denomination"] {
@@ -172,13 +219,18 @@ private struct PoolRPC: PrivateRequesting {
         case "eth_getTransactionCount": result = .string("0x0")
         case "eth_estimateGas": result = .string("0x80000")
         case "eth_maxPriorityFeePerGas": result = .string("0x1")
-        case "eth_getBlockByNumber": result = .object(["baseFeePerGas": .string("0x1")])
+        case "eth_getLogs": result = .array([])
+        case "eth_getBlockByNumber":
+            result = .object(["baseFeePerGas": .string("0x1"), "number": .string(Ethereum.quantity(BigUInt(PrivacyPoolCatalog.pools[0].deploymentBlock))), "hash": .string("0x" + String(repeating: "aa", count: 32))])
         case "eth_call":
             let selector = String(params[0]["data"]!.string!.dropFirst(2).prefix(8))
             let n: BigUInt
             switch selector {
             case bridgeSelector("denomination()"): n = problem == "denomination" ? 1 : try PrivacyPoolCatalog.pools[0].amount
             case bridgeSelector("levels()"): n = 20
+            case bridgeSelector("nextIndex()"):
+                #expect(params[1] == .string(Ethereum.quantity(BigUInt(PrivacyPoolCatalog.pools[0].deploymentBlock))))
+                n = 1
             case bridgeSelector("verifier()"): n = 123
             case bridgeSelector("commitments(bytes32)"): n = 0
             case bridgeSelector("isKnownRoot(bytes32)"): n = problem == "root" ? 0 : 1
@@ -199,7 +251,21 @@ private struct BridgeReceiptRPC: PrivateRequesting {
         guard case .array(let params) = body["params"] else { throw WalletError.invalid("Mock params") }
         let result: JSONValue, hash = "0x" + String(repeating: "03", count: 32)
         if method == "eth_chainId" { result = .string(bsc ? "0x38" : "0x1") }
-        else if method == "eth_getBlockByNumber" { result = .object(["number": .string(params[0] == .string("latest") ? "0x64" : "0x1"), "hash": .string(hash)]) }
+        else if method == "eth_getLogs", bsc {
+            let contract = BridgeCatalog.find("stargate-usdt-bsc")!.contract
+            let topic = BridgeClient.event("OFTReceived(bytes32,uint32,address,uint256)")
+            let guid = "0x" + String(repeating: "04", count: 32)
+            #expect(params == [.object(["fromBlock": .string(problem == "pending" ? "0x132" : "0x831"), "toBlock": .string(problem == "pending" ? "0x901" : "0x1000"), "address": .string(contract), "topics": .array([.string(topic), .string(guid)])])])
+            let row: JSONValue = .object(["address": .string(contract), "topics": .array([.string(topic), .string(guid), .string(try BridgeEndpoint.word(bridgeOwner, networkID: 56))]),
+                "blockNumber": .string(problem == "range" ? "0x830" : "0x900"), "removed": .bool(problem == "removed"),
+                "transactionHash": .string("0x" + String(repeating: "02", count: 32))])
+            result = .array(problem == "empty" ? [] : problem == "duplicate" ? [row, row] : [row])
+        }
+        else if method == "eth_getBlockByNumber" {
+            let tip = bsc && problem == "pending" ? "0x901" : "0x1000"
+            result = .object(["number": params[0] == .string("latest") ? .string(tip) : params[0],
+                              "hash": .string(bsc && problem == "reorg" ? "0x" + String(repeating: "07", count: 32) : hash)])
+        }
         else if method == "eth_getTransactionReceipt" {
             let guid = "0x" + String(repeating: bsc && problem == "guid" ? "05" : "04", count: 32)
             let owner = bsc && problem == "recipient" ? "0x1111111111111111111111111111111111111111" : bridgeOwner
@@ -207,7 +273,7 @@ private struct BridgeReceiptRPC: PrivateRequesting {
             let pool = BridgeCatalog.find(bsc ? "stargate-usdt-bsc" : "stargate-usdt-eth")!
             let data = bsc ? ContractABI.word(30101) + ContractABI.word(problem == "amount" ? 1 : BigUInt(10).power(19)) : ContractABI.word(30102) + ContractABI.word(10_000_000) + ContractABI.word(10_000_000)
             let log: JSONValue = .object(["address": .string(pool.contract), "topics": .array([.string(topic), .string(guid), .string(try BridgeEndpoint.word(owner, networkID: pool.networkID))]), "data": .string("0x" + data.hexString)])
-            result = .object(["transactionHash": params[0], "status": .string("0x1"), "blockNumber": .string("0x1"), "blockHash": .string(hash), "logs": .array([log])])
+            result = .object(["transactionHash": params[0], "status": .string("0x1"), "blockNumber": .string(bsc ? "0x900" : "0x1"), "blockHash": .string(hash), "logs": .array([log])])
         } else { throw WalletError.invalid("Unexpected receipt RPC") }
         return try JSONEncoder().encode(JSONValue.object(["jsonrpc": .string("2.0"), "id": body["id"]!, "result": result]))
     }

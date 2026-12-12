@@ -31,6 +31,19 @@ struct NativeBalanceTests {
         let wrong = NativeMock { _, _ in .string("wrong-genesis") }
         do { _ = try await NativeBalanceClient(transport: wrong, chain: chain, isolation: "test").balance(account: account); Issue.record("Wrong chain accepted") } catch {}
     }
+    @Test func suiIdentityProbeNeverSendsAccountVariables() async throws {
+        let chain = try #require(Chain.defaults.first { $0.family == .sui })
+        #expect(NativeBalanceClient.supportsProbe(chain))
+        let fixture = NativeMock { _, body in
+            #expect(body == .object(["query": .string("query NetworkIdentity { chainIdentifier }")]))
+            return .object(["data": .object(["chainIdentifier": .string("35834a8a")])])
+        }
+        try await NativeBalanceClient(transport: fixture, chain: chain, isolation: "test").verifyNetworkIdentity()
+        let foreign = NativeMock { _, _ in .object(["data": .object(["chainIdentifier": .string("4c78adac")])]) }
+        await #expect(throws: WalletError.self) {
+            try await NativeBalanceClient(transport: foreign, chain: chain, isolation: "test").verifyNetworkIdentity()
+        }
+    }
     @Test func suiGraphQLRejectsPartialErrorsAndWrongNetwork() async throws {
         let account = try MultichainCrypto.importPrivateKey(String(repeating: "01", count: 32), profile: AccountProfile.find("sui")!)
         let chain = NetworkCatalog.nativeChains.first { $0.family == .sui }!

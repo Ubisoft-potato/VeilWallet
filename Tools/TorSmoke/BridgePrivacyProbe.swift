@@ -3,7 +3,12 @@ import WalletCore
 
 enum BridgePrivacyProbe {
     @MainActor static func run(gate: NetworkGate) async throws {
-        let client = BridgeClient(transport: TorTransport(gate: gate), chains: Chain.defaults, isolation: UUID().uuidString)
+        var chains = Chain.defaults
+        if CommandLine.arguments.contains("--ethereum-publicnode"), let index = chains.firstIndex(where: { $0.id == 1 }) {
+            chains[index].selectRPC(EVMNetworkSupport.ethereumPublicNode)
+            TorSmoke.output("Ethereum public fixture endpoint: PublicNode (explicit override)")
+        }
+        let client = BridgeClient(transport: TorTransport(gate: gate), chains: chains, isolation: UUID().uuidString)
         var reports: [[String: String]] = [], failures = 0
         if CommandLine.arguments.contains("--bridge-probe") {
             for source in BridgeCatalog.deployments {
@@ -25,7 +30,7 @@ enum BridgePrivacyProbe {
             let runtime = PrivacyProofRuntime(directory: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
             for id: UInt64 in [1, 56] {
                 do {
-                    let chain = Chain.defaults.first { $0.id == id }!, pool = PrivacyPoolCatalog.on(id)[0]
+                    let chain = chains.first { $0.id == id }!, pool = PrivacyPoolCatalog.on(id)[0]
                     let privacy = PrivacyPoolClient(rpc: RPCClient(transport: TorTransport(gate: gate), chain: chain, isolation: UUID().uuidString))
                     try await privacy.verifyPublicProver(pool: pool, runtime: runtime)
                     for other in PrivacyPoolCatalog.on(id).dropFirst() { _ = try await privacy.verify(other) }
@@ -39,7 +44,7 @@ enum BridgePrivacyProbe {
             await runtime.stop()
         }
         if let index = CommandLine.arguments.firstIndex(of: "--bridge-privacy-report"), CommandLine.arguments.indices.contains(index + 1) {
-            let report: [String: Any] = ["generatedAt": ISO8601DateFormatter().string(from: Date()), "scope": "Read-only public fixtures; no signing, funded simulation or broadcast", "checks": reports]
+            let report: [String: Any] = ["ethereumPublicNode": CommandLine.arguments.contains("--ethereum-publicnode"), "generatedAt": ISO8601DateFormatter().string(from: Date()), "scope": "Read-only public fixtures; no signing, funded simulation or broadcast", "checks": reports]
             try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: CommandLine.arguments[index + 1]), options: .atomic)
         }
         if failures > 0 { throw WalletError.invalid("\(failures) bridge/privacy live checks unavailable; see report") }

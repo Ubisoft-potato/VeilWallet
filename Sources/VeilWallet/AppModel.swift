@@ -13,13 +13,20 @@ import BigInt
     let monero: MoneroRuntime
     let proofRuntime: PrivacyProofRuntime
     let sessionLease = WalletSessionLease()
+    let contractInterfaces = ContractInterfaceCache()
     @Published var privacyNotes: [PrivacyNoteSummary] = []
     @Published var unlocked = false
     @Published var hasVault = false
     @Published private(set) var authenticating = false
     @Published var wallets: [WalletSummary] = []
     @Published var walletID: UUID?
-    @Published var local = LocalStore.State()
+    var portfolioPlans: [AssetScanScope: CachedPortfolioPlan] = [:]
+    private(set) var balancesByID: [String: AssetBalanceSnapshot] = [:]
+    @Published var local = LocalStore.State() {
+        didSet {
+            balancesByID = Dictionary((local.assetBalances ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
     @Published var profileID = "evm"
     @Published var chainID: UInt64 = 1
     @Published var balances: [String: BigUInt] = [:]
@@ -35,6 +42,7 @@ import BigInt
     @Published var discoveryTotal = 0
     @Published var checkingAssets: Set<String> = []
     var discoveryRun: UUID?
+    var discoveryTask: Task<Void, Never>?
     @Published var fetchingPrices = false
     @Published var priceRefreshError: String?
     var priceRun: UUID?
@@ -54,7 +62,7 @@ import BigInt
     var canQueryBalance: Bool { chain.canQuery && account?.isBound == true && (chain.family == .monero ? wallet?.canSign == true : account?.supportsPublicBalanceQuery == true) }
     var address: String? { account?.networkAddress }
     var compatibleChains: [Chain] { guard let wallet else { return local.chains }; return local.chains.filter { !wallet.accounts(on: $0).isEmpty }.sorted { EVMNetworkSupport.rank($0) < EVMNetworkSupport.rank($1) } }
-    var tokens: [Token] { guard chain.isEVM || chain.family == .tron else { return [] }; return TokenCatalog.merged(with: local.tokens).filter { $0.chainID == chainID } }
+    var tokens: [Token] { guard chain.isEVM || chain.family == .tron else { return [] }; return TokenCatalog.on(chainID, custom: local.tokens) }
     var activities: [Activity] { local.activities.filter { $0.chainID == chainID && ($0.walletID == walletID || ($0.transaction?.sender == address && address != nil)) }.sorted { $0.date > $1.date } }
     var networkSessionReady: Bool { unlocked && sessionReady && gate.isReady }
     var ready: Bool { networkSessionReady && !busy }
@@ -127,8 +135,11 @@ import BigInt
     func lock() {
         guard unlocked || busy else { return }
         epoch = UUID(); unlocked = false; sessionReady = false; sheet = nil
+        contractInterfaces.clear()
+        portfolioPlans.removeAll()
         walletID = nil; wallets = []; privacyNotes = []; balances = [:]; balancesUpdated = nil; local = .init(); transferDraft = nil
         notice = nil; error = nil; busy = false; sessionID = UUID().uuidString
+        discoveryTask?.cancel(); discoveryTask = nil
         discoveryRun = nil; discovering = false; checkingAssets = []; discoveryCompleted = 0; discoveryTotal = 0
         priceRun = nil; fetchingPrices = false; priceRefreshError = nil
         tor.stop()
@@ -146,30 +157,19 @@ import BigInt
     func refresh() async {
         guard ready, canQueryBalance, let wallet, let account else { return }
         if chain.family != .monero { await refreshPortfolio(selectedOnly: true); return }
-        let operation = epoch; let chain = chain; let client = client(); let tokens = tokens
+        let operation = epoch, chain = chain
         busy = true; defer { if operation == epoch { busy = false } }
         do {
-            var result: [String: BigUInt]
-            if chain.family == .monero {
-                try await vault.openMonero(runtime: monero, walletID: wallet.id, node: chain.rpcURL, restoreHeight: moneroRestoreHeight)
-                let balance = try await monero.synchronize(); result = ["native": balance.total]
-            } else if chain.isEVM {
-                try await client.verifyChain()
-                result = ["native": try await client.balance(address: account.networkAddress)]
-                for token in tokens { result[token.id] = try await client.balance(address: account.networkAddress, token: token) }
-            } else {
-                result = ["native": try await NativeBalanceClient(transport: TorTransport(gate: gate), chain: chain, isolation: isolationKey).balance(account: account)]
-                if chain.family == .tron {
-                    let tron = TronContractClient(transport: TorTransport(gate: gate), chain: chain, isolation: isolationKey)
-                    for token in tokens { result[token.id] = try await tron.balance(address: account.networkAddress, token: token) }
-                }
-            }
+            try await vault.openMonero(runtime: monero, walletID: wallet.id, node: chain.rpcURL, restoreHeight: moneroRestoreHeight)
+            let balance = try await monero.synchronize()
+            let result = ["native": balance.total]
             guard operation == epoch, self.walletID == wallet.id, chain.id == self.chainID, self.account?.profileID == account.profileID else { return }
             balances = result; balancesUpdated = Date()
             cacheSelectedBalances(result); try await saveLocal()
         } catch { if operation == epoch { self.error = error.localizedDescription } }
     }
     func selectionChanged() {
+        discoveryTask?.cancel()
         if chain.family != .monero || monero.walletID != walletID { monero.stop() }
         balances = [:]; balancesUpdated = nil; notice = nil
         if let wallet, wallet.accounts(on: chain).isEmpty, let candidate = local.chains.first(where: { !wallet.accounts(on: $0).isEmpty }) { chainID = candidate.id }
@@ -202,8 +202,15 @@ import BigInt
         try ensureFreshReplacement(preview)
         try ensureLegacyHistoryManaged()
         try await client.revalidate(preview)
+        func checkExecution() throws {
+            try Task.checkCancellation()
+            guard operation == epoch, networkSessionReady, wallet.id == walletID, chain.id == chainID,
+                  account?.networkAddress == preview.sender else { throw WalletError.networkBlocked }
+            guard !preview.isExpired else { throw WalletError.invalid(L("message.the_transaction_preview_expired_estimate_again")) }
+        }
+        try checkExecution()
         let raw = try await vault.sign(transaction: preview.transaction, walletID: wallet.id, password: password)
-        guard operation == epoch, unlocked, gate.isReady, !preview.isExpired else { throw WalletError.networkBlocked }
+        try checkExecution()
         let hash = "0x" + raw.keccak256.hexString
         guard !local.activities.contains(where: { $0.chainID == chain.id && $0.hash == hash }) else { throw WalletError.invalid(L("message.this_signed_transaction_hash_already_exists_refresh_its_existing_record")) }
         var activity = Activity(walletID: wallet.id, chainID: chain.id, hash: hash, to: preview.recipient, amount: preview.amount, symbol: preview.symbol)
@@ -225,14 +232,16 @@ import BigInt
         }
         guard operation == epoch, unlocked else { throw WalletError.locked }
         local.activities.append(activity); try await saveLocal()
-        guard operation == epoch, networkSessionReady, !preview.isExpired, wallet.id == walletID, chain.id == chainID, account?.networkAddress == preview.sender else { throw WalletError.networkBlocked }
+        try checkExecution()
         let state = try await client.nonceState(sender: preview.sender)
         if state.pending < preview.transaction.nonce {
             notice = L("message.the_transaction_is_encrypted_in_the_local_queue_an_earlier")
             return hash
         }
         guard state.latest <= preview.transaction.nonce, preview.replacement != nil || state.pending == preview.transaction.nonce else { throw WalletError.invalid(L("message.the_sequence_changed_the_transaction_remains_in_the_local_queue")) }
+        try checkExecution()
         try await markBroadcast(activity.id, operation: operation)
+        try checkExecution()
         do {
             let returnedHash = try await client.broadcast(raw)
             guard operation == epoch else { return returnedHash }
@@ -291,10 +300,18 @@ import BigInt
         let operation = epoch; let chain = chain; busy = true; defer { if operation == epoch { busy = false } }
         let client = nativeClient()
         try await client.revalidate(plan, account: account)
+        func checkExecution() throws {
+            try Task.checkCancellation()
+            guard operation == epoch, networkSessionReady, wallet.id == walletID, chain.id == chainID,
+                  self.account?.networkAddress == plan.sender else { throw WalletError.networkBlocked }
+            guard !plan.isExpired else { throw WalletError.invalid(L("message.the_transaction_preview_expired_estimate_again")) }
+            try plan.validateTronSwapTiming()
+        }
+        try checkExecution()
         guard Set(plan.spentOutputs).isDisjoint(with: reservedUTXOInputs) else { throw WalletError.invalid(L("message.another_local_transaction_reserved_an_input_in_this_preview_select")) }
         let signed = try await vault.signNative(plan: plan, walletID: wallet.id, password: password)
+        try checkExecution()
         guard !local.activities.contains(where: { $0.chainID == chain.id && $0.hash == signed.hash }) else { throw WalletError.invalid(L("message.this_signed_hash_already_exists_verify_its_original_transaction_a")) }
-        guard operation == epoch, unlocked, gate.isReady, !plan.isExpired else { throw WalletError.networkBlocked }
         var activity = Activity(walletID: wallet.id, chainID: chain.id, hash: signed.hash, to: plan.recipient, amount: Ethereum.formatUnits(plan.amount, decimals: chain.decimals, precision: chain.decimals), symbol: chain.symbol)
         if let quote = plan.bridge { activity.operation = L("message.bridge_b3c670d7"); activity.bridge = quote.record }
         else if plan.swap != nil { activity.operation = L("message.tron_dex_swap") } else if plan.contract != nil { activity.operation = L("message.tron_contract_call_approval") }
@@ -303,8 +320,9 @@ import BigInt
         try await store.saveTransaction(archive)
         guard operation == epoch, unlocked else { throw WalletError.locked }
         local.activities.append(activity); try await saveLocal()
-        guard operation == epoch, networkSessionReady, !plan.isExpired, wallet.id == walletID, chain.id == chainID, self.account?.networkAddress == plan.sender else { throw WalletError.networkBlocked }
+        try checkExecution()
         try await markBroadcast(activity.id, operation: operation)
+        try checkExecution()
         do {
             let hash = try await client.broadcast(signed)
             guard operation == epoch else { return hash }

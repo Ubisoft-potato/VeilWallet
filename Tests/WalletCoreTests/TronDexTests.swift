@@ -11,6 +11,7 @@ private struct TronMock: PrivateRequesting {
         let body = try request.body.map { try JSONDecoder().decode(JSONValue.self, from: $0) }
         let response: JSONValue
         func word(_ n: BigUInt) -> String { ContractABI.word(n).hexString }
+        if request.url.host == "open.sun.io", scenario == "sunDenied" { throw WalletError.http(403) }
         switch request.url.path {
         case "/wallet/getblockbynum": response = .object(["blockID": .string(scenario == "wrongChain" ? String(repeating: "0", count: 64) : tronGenesis)])
         case "/wallet/getcontract": response = .object(["bytecode": .string(scenario == "noCode" ? "" : "6000")])
@@ -27,6 +28,7 @@ private struct TronMock: PrivateRequesting {
             let result: String
             switch selector {
             case sel("factory()"): result = try ContractABI.word(BigUInt(Data(strictHex: TronAddress.evm(TronDexClient.v2Factory)))).hexString
+            case sel("clPoolManager()"): result = try ContractABI.word(BigUInt(Data(strictHex: TronAddress.evm("TVjuTE3V5bMVdpfNhid8kD2v35T2k1u1Br")))).hexString
             case sel("WETH()"): result = try ContractABI.word(BigUInt(Data(strictHex: TronAddress.evm(TronDexClient.wrapped)))).hexString
             case sel("decimals()"): result = word(6)
             case sel("getAmountsOut(uint256,address[])"): result = word(32) + word(2) + word(1_000_000) + word(300_000)
@@ -43,6 +45,46 @@ private struct TronMock: PrivateRequesting {
 }
 
 struct TronDexTests {
+    @Test func deniedSunDoesNotAutomaticallyChangeSpenderOrRoute() async throws {
+        let sender = try account().address
+        let token = try Token(chainID: TronAddress.chainID, contract: testUSDT, symbol: "USDT", decimals: 6)
+        let dex = TronDexClient(client: client("sunDenied"))
+        await #expect(throws: SunRouteUnavailable.self) {
+            _ = try await dex.quote(sender: sender, input: nil, output: token, amount: "1", mode: .smart)
+        }
+        let alternate = try await dex.quote(sender: sender, input: nil, output: token, amount: "1", mode: .v2)
+        #expect(alternate.invocation.contract == TronDexClient.v2Router)
+    }
+
+    @Test(arguments: [true, false])
+    func explicitLocalSUNPathPreservesSpenderAndNativeEdges(payingTRX: Bool) async throws {
+        let sender = try account().address
+        let token = try Token(chainID: TronAddress.chainID, contract: testUSDT, symbol: "USDT", decimals: 6)
+        let dex = TronDexClient(client: client("sunDenied"))
+        let quote = try await dex.quote(sender: sender, input: payingTRX ? nil : token, output: payingTRX ? token : nil,
+                                        amount: "1", mode: .smart, localV2Path: true)
+        #expect(quote.mode == .smart)
+        #expect(quote.invocation.contract == TronDexClient.universalRouter)
+        #expect(quote.invocation.callValue == (payingTRX ? 1_000_000 : 0))
+        #expect(quote.minimumOut == 298_500)
+        #expect(quote.hops.map(\.version) == (payingTRX ? ["wtrx", "v2"] : ["v2", "wtrx"]))
+        #expect(quote.hops.first?.from == (payingTRX ? TronDexClient.native : testUSDT))
+        #expect(quote.hops.last?.to == (payingTRX ? testUSDT : TronDexClient.native))
+    }
+    @Test func tronQuoteUsesOneGenesisCheckAndTwoCodeChecks() async throws {
+        let queries = CountingReads(TronMock(scenario: ""))
+        let dex = TronDexClient(client: .init(transport: queries, chain: client().chain, isolation: "test"))
+        let token = try Token(chainID: TronAddress.chainID, contract: testUSDT, symbol: "USDT", decimals: 6)
+        let sender = try account().address
+        for n in 1...2 {
+            _ = try await dex.quote(sender: sender, input: nil, output: token, amount: "1", mode: .v2)
+            let calls = await queries.calls
+            #expect(calls["/wallet/getblockbynum"] == n)
+            #expect(calls["/wallet/getcontract"] == 2 * n)
+            #expect(calls["/wallet/triggerconstantcontract"] == 4 * n)
+        }
+    }
+
     @Test func explicitNileIdentityDoesNotRelaxMainnetValidation() throws {
         #expect(try TronNetwork.genesis(for: TronNetwork.nile) != TronNetwork.genesis(for: NetworkCatalog.nativeChains.first { $0.family == .tron }!))
         var wrong = TronNetwork.nile
@@ -147,6 +189,85 @@ private struct TronApprovalMock: PrivateRequesting {
     }
 }
 
+private actor PreparationTransport: PrivateRequesting {
+    var allowance: BigUInt
+    var permit: BigUInt
+    var expiration: BigUInt
+    var requests: [PrivateRequest] = []
+    init(allowance: BigUInt = 1, permit: BigUInt = 0, expiration: BigUInt = 0) { self.allowance = allowance; self.permit = permit; self.expiration = expiration }
+    func execute(_ request: PrivateRequest) async throws -> Data {
+        requests.append(request)
+        #expect(!request.url.path.contains("broadcast"))
+        return try await TronApprovalMock(tokenAllowance: allowance, permitAmount: permit, permitExpiry: expiration).execute(request)
+    }
+    func confirm(_ call: TronInvocation) {
+        if call.signature == "approve(address,uint256)" { allowance = BigUInt(call.arguments[1])! }
+        else if call.signature == "approve(address,address,uint160,uint48)" { permit = BigUInt(call.arguments[2])!; expiration = BigUInt(call.arguments[3])! }
+    }
+}
+
+extension TronDexTests {
+    @Test func independentApprovalsFinishBeforeAnyMarketQuoteIsRequested() async throws {
+        let chain = client().chain, transport = PreparationTransport()
+        let dex = TronDexClient(client: .init(transport: transport, chain: chain, isolation: "fixture"))
+        let owner = try TronAddress.base58("0x000000000000000000000000000000000000dEaD")
+        let input = try Token(chainID: chain.id, contract: testUSDT, symbol: "USDT", decimals: 6)
+        let output = try Token(chainID: chain.id, contract: TronDexClient.wrapped, symbol: "WTRX", decimals: 6)
+        let intent = try TronDexAuthorization(chain: chain, sender: owner, input: input, amount: "1", mode: .smart)
+        #expect(try await dex.authorizationSteps(intent) == [.reset, .token, .permit2])
+        for expected in [DexApprovalRequirement.reset, .token, .permit2] {
+            #expect(try await dex.authorizationSteps(intent).first == expected)
+            let plan = try await dex.prepareApproval(intent)
+            let call = try #require(plan.contract)
+            #expect(plan.swap == nil && plan.amount == 0 && !plan.isExpired)
+            #expect(intent.matchesApproval(call))
+            #expect(await transport.requests.allSatisfy { $0.url.host != "open.sun.io" })
+            if expected == .reset { #expect(call.arguments.last == "0") }
+            if expected == .token { #expect(call.arguments.last == "1000000") }
+            if expected == .permit2 {
+                #expect(call.arguments[2] == "1000000")
+                #expect(BigUInt(call.arguments[3])! >= TronSwapTiming.seconds(Date()) + 1790)
+            }
+            await transport.confirm(call)
+        }
+        #expect(try await dex.authorizationSteps(intent).isEmpty)
+        let quote = try await dex.quote(sender: owner, input: input, output: output, amount: "1", mode: .smart)
+        #expect(quote.authorization == intent)
+        #expect(quote.deadline >= TronSwapTiming.seconds(Date()) + 290)
+        #expect(try await dex.approvalRequirement(quote, sender: owner) == .none)
+        #expect(await transport.requests.filter { $0.url.host == "open.sun.io" }.count == 1)
+    }
+    @Test func authorizationPreparationSkipsSufficientStepsAndReservesQuotingTime() async throws {
+        let chain = client().chain
+        let owner = try TronAddress.base58("0x000000000000000000000000000000000000dEaD")
+        let token = try Token(chainID: chain.id, contract: testUSDT, symbol: "USDT", decimals: 6)
+        let intent = try TronDexAuthorization(chain: chain, sender: owner, input: token, amount: "1", mode: .smart)
+        let ready = PreparationTransport(allowance: 1_000_000, permit: 1_000_000, expiration: TronSwapTiming.seconds(Date()) + 1800)
+        #expect(try await TronDexClient(client: .init(transport: ready, chain: chain, isolation: "fixture")).authorizationSteps(intent).isEmpty)
+        let short = PreparationTransport(allowance: 1_000_000, permit: 1_000_000, expiration: TronSwapTiming.seconds(Date()) + 360)
+        #expect(try await TronDexClient(client: .init(transport: short, chain: chain, isolation: "fixture")).authorizationSteps(intent) == [.permit2])
+        let empty = PreparationTransport(allowance: 0)
+        #expect(try await TronDexClient(client: .init(transport: empty, chain: chain, isolation: "fixture")).authorizationSteps(intent) == [.token, .permit2])
+        #expect(await ready.requests.allSatisfy { $0.url.host != "open.sun.io" })
+    }
+    @Test func authorizationPreparationValidatesScopeAndSkipsNativeApproval() async throws {
+        let chain = client().chain, transport = PreparationTransport()
+        let owner = try TronAddress.base58("0x000000000000000000000000000000000000dEaD")
+        let dex = TronDexClient(client: .init(transport: transport, chain: chain, isolation: "fixture"))
+        let native = try TronDexAuthorization(chain: chain, sender: owner, input: nil, amount: "1", mode: .smart)
+        #expect(try await dex.authorizationSteps(native).isEmpty)
+        #expect(await transport.requests.isEmpty)
+        let token = try Token(chainID: chain.id, contract: testUSDT, symbol: "USDT", decimals: 6)
+        #expect(throws: WalletError.self) { try TronDexAuthorization(chain: TronNetwork.nile, sender: owner, input: token, amount: "1", mode: .v2) }
+        #expect(throws: WalletError.self) { try TronDexAuthorization(chain: chain, sender: owner, input: token, amount: "0", mode: .smart) }
+        #expect(throws: WalletError.self) { try TronDexAuthorization(chain: TronNetwork.nile, sender: owner, input: nil, amount: "1", mode: .smart) }
+        let nileToken = try Token(chainID: TronNetwork.nileID, contract: testUSDT, symbol: "TEST", decimals: 6)
+        let nile = try TronDexAuthorization(chain: TronNetwork.nile, sender: owner, input: nileToken, amount: "1", mode: .v2)
+        let mainnetCall = try TronInvocation(contract: testUSDT, signature: "approve(address,uint256)", arguments: [TronAddress.evm(TronDexClient.v2Router), "1000000"])
+        #expect(!nile.matchesApproval(mainnetCall))
+    }
+}
+
 extension TronDexTests {
     @Test(arguments: TronDexMode.allCases)
     func approvalResetTokenPermitAndSwapAreSeparate(mode: TronDexMode) async throws {
@@ -171,12 +292,14 @@ extension TronDexTests {
             #expect(try await pendingPermit.approvalRequirement(quote, sender: owner) == .permit2)
             let permit = try await pendingPermit.prepareApproval(quote, sender: owner)
             #expect(permit.contract?.signature == "approve(address,address,uint160,uint48)")
+            #expect(BigUInt(permit.contract!.arguments[3])! > quote.deadline + 1000)
+            #expect(permit.contract?.arguments[2] == String(quote.amountIn))
             #expect(quote.matchesApproval(try #require(permit.contract)))
         }
-        let expiry = BigUInt(Int(Date().timeIntervalSince1970) + 180)
+        let expiry = BigUInt(Int(Date().timeIntervalSince1970) + 1800)
         let ready = dex(1_000_000, 1_000_000, expiry)
         let fresh = try await ready.quote(sender: owner, input: token, output: output, amount: "1", mode: mode)
-        if mode == .smart { #expect(fresh.deadline == expiry) }
+        if mode == .smart { #expect(fresh.deadline < expiry) }
         #expect(try await ready.approvalRequirement(fresh, sender: owner) == .none)
         let swap = try await ready.prepareSwap(fresh, sender: owner)
         #expect(swap.swap != nil); #expect(swap.contract == fresh.invocation)
@@ -184,9 +307,10 @@ extension TronDexTests {
         do { _ = try await ready.prepareApproval(fresh, sender: owner); Issue.record("TRON repeated an existing approval") } catch {}
         let saved = NativeArchivedPlan(approval)
         #expect(saved.sameTransaction(as: approval)); #expect(!saved.sameTransaction(as: swap))
-        let short = dex(1_000_000, 1_000_000, BigUInt(Int(Date().timeIntervalSince1970) + 30))
+        let short = dex(1_000_000, 1_000_000, BigUInt(Int(Date().timeIntervalSince1970) + 180))
         if mode == .smart {
             let updated = try await short.quote(sender: owner, input: token, output: output, amount: "1", mode: mode)
+            #expect(updated.deadline >= BigUInt(Int(Date().timeIntervalSince1970) + 290))
             #expect(try await short.approvalRequirement(updated, sender: owner) == .permit2)
         }
     }
