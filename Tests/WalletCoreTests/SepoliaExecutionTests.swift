@@ -33,6 +33,19 @@ private actor SepoliaTimingTransport: PrivateRequesting {
     }
 }
 
+// Explicit opt-in for historical receipts missing from the default provider.
+// Test-only. Never switch endpoints for a signing or broadcast run.
+func sepoliaAcceptanceChain(_ chain: Chain, recheck: Bool) throws -> Chain {
+    guard recheck, let endpoint = ProcessInfo.processInfo.environment["VEIL_SEPOLIA_RECHECK_RPC"] else { return chain }
+    guard chain.id == 11155111, chain.isTestnet, let url = URL(string: endpoint) else {
+        throw WalletError.invalid("Expected Sepolia testnet and a valid read-only endpoint")
+    }
+    try PrivateRequest.validate(url)
+    var selected = chain
+    selected.selectRPC(endpoint)
+    return selected
+}
+
 @Suite(.serialized) struct SepoliaExecutionTests {
     @Test(arguments: [UInt32(100), 500, 3000, 10000])
     func replayDecoderMatchesTheActualRouter02Encoding(_ fee: UInt32) throws {
@@ -53,8 +66,9 @@ private actor SepoliaTimingTransport: PrivateRequesting {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let funding = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: root.appendingPathComponent(".build/ProtocolAcceptance/funding.json")))
         let owner = try #require(funding["evm"])
-        let hash = try #require(ProcessInfo.processInfo.environment["VEIL_SEPOLIA_FUNDING_HASH"])
-        let chain = try #require(Chain.defaults.first { $0.id == 11155111 && $0.isTestnet })
+        let recheck = ProcessInfo.processInfo.environment["VEIL_SEPOLIA_RECHECK"] == "1"
+        let original = try #require(Chain.defaults.first { $0.id == 11155111 && $0.isTestnet })
+        let chain = try sepoliaAcceptanceChain(original, recheck: recheck)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("veil-sepolia-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let gate = NetworkGate()
@@ -70,8 +84,16 @@ private actor SepoliaTimingTransport: PrivateRequesting {
         let traced = SepoliaTimingTransport(base: TorTransport(gate: gate), url: root.appendingPathComponent(".build/ProtocolAcceptance/sepolia-rpc-timing.jsonl"))
         let rpc = RPCClient(transport: traced, chain: chain, isolation: "sepolia-acceptance")
         try await rpc.verifyChain()
+        let token = try Token(chainID: chain.id, contract: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", symbol: "TEST USDC", decimals: 6)
+        if recheck {
+            // A read-only audit depends on the swap receipts, not the unrelated
+            // funding transfer. Funding is still mandatory before all sends.
+            try await executeSwaps(rpc: rpc, owner: owner, token: token, root: root, recheck: true)
+            return
+        }
+        let hash = try #require(ProcessInfo.processInfo.environment["VEIL_SEPOLIA_FUNDING_HASH"])
         let tx = try await rpc.call("eth_getTransactionByHash", params: [.string(hash)])
-        let receipt = try await rpc.call("eth_getTransactionReceipt", params: [.string(hash)])
+        let receipt = try await rpc.historicalReceipt(hash: hash, transaction: tx)
         try #require(tx["hash"]?.string?.lowercased() == hash.lowercased())
         try #require(tx["to"]?.string?.lowercased() == owner.lowercased())
         try #require(receipt["transactionHash"]?.string?.lowercased() == hash.lowercased())
@@ -92,10 +114,9 @@ private actor SepoliaTimingTransport: PrivateRequesting {
         let file = root.appendingPathComponent(".build/ProtocolAcceptance/sepolia-funding.json")
         try JSONEncoder().encode(report).write(to: file, options: .atomic)
         print("Sepolia funding confirmed: " + Ethereum.formatUnits(amount) + " test ETH, " + String(confirmations) + " confirmations")
-        let token = try Token(chainID: chain.id, contract: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", symbol: "TEST USDC", decimals: 6)
         let dex = DexClient(rpc: rpc)
         if ProcessInfo.processInfo.environment["VEIL_SEPOLIA_EXECUTE"] == "1" {
-            try await executeSwaps(rpc: rpc, owner: owner, token: token, root: root)
+            try await executeSwaps(rpc: rpc, owner: owner, token: token, root: root, recheck: false)
             return
         }
         var quotes: [JSONValue] = []
@@ -115,22 +136,26 @@ private actor SepoliaTimingTransport: PrivateRequesting {
 
     /// Small public-testnet calls only. Every transaction must reach the normal
     /// canonical confirmation threshold before the final success report.
-    private func executeSwaps(rpc: RPCClient, owner: String, token: Token, root: URL) async throws {
+    private func executeSwaps(rpc: RPCClient, owner: String, token: Token, root: URL, recheck: Bool) async throws {
         try #require(rpc.chain.id == 11155111 && rpc.chain.isTestnet)
         let base = root.appendingPathComponent(".build/ProtocolAcceptance")
         let journalURL = base.appendingPathComponent("sepolia-execution-journal.json")
         // Resume only after checking the exact saved hash on the canonical chain.
         // A missing/failed receipt never permits automatic resending.
-        let credentials = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: base.appendingPathComponent("test-wallets.json")))
-        let key = try #require(credentials["evm"])
-        let directory = base.appendingPathComponent("sepolia-session-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let vault = VaultStore(url: directory.appendingPathComponent("vault.json"))
-        let password = try Data.secureRandom(count: 32).base64EncodedString()
-        try await vault.create(password: password)
-        let wallet = try await vault.addPrivateKey(name: "Sepolia acceptance only", hex: key)
-        try #require(wallet.address.lowercased() == owner.lowercased())
-        let store = try LocalStore(url: directory.appendingPathComponent("local.sealed"), testingKey: Data.secureRandom(count: 32))
+        func signingContext() async throws -> (VaultStore, String, WalletSummary, LocalStore) {
+            let credentials = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: base.appendingPathComponent("test-wallets.json")))
+            guard let key = credentials["evm"] else { throw WalletError.invalid("Missing Sepolia test credential") }
+            let directory = base.appendingPathComponent("sepolia-session-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let vault = VaultStore(url: directory.appendingPathComponent("vault.json"))
+            let password = try Data.secureRandom(count: 32).base64EncodedString()
+            try await vault.create(password: password)
+            let wallet = try await vault.addPrivateKey(name: "Sepolia acceptance only", hex: key)
+            guard wallet.address.lowercased() == owner.lowercased() else { throw WalletError.invalid("Sepolia test account mismatch") }
+            let store = try LocalStore(url: directory.appendingPathComponent("local.sealed"), testingKey: Data.secureRandom(count: 32))
+            return (vault, password, wallet, store)
+        }
+        let signer = recheck ? nil : try await signingContext()
         let dex = DexClient(rpc: rpc)
         var activities: [Activity] = []
         var journal = (try? JSONDecoder().decode([[String: JSONValue]].self, from: Data(contentsOf: journalURL))) ?? []
@@ -150,23 +175,41 @@ private actor SepoliaTimingTransport: PrivateRequesting {
             let step = try #require(journal[index]["step"]?.string)
             try #require(["native-to-token", "token-approval", "reset", "permit2", "token-to-native"].contains(step))
             let tx = try await rpc.call("eth_getTransactionByHash", params: [.string(hash)])
-            let receipt = try await rpc.call("eth_getTransactionReceipt", params: [.string(hash)])
-            try #require(tx["from"]?.string?.lowercased() == owner.lowercased())
-            try #require(tx["hash"]?.string?.lowercased() == hash.lowercased())
+            guard tx["from"]?.string?.lowercased() == owner.lowercased(),
+                  tx["hash"]?.string?.lowercased() == hash.lowercased() else {
+                throw WalletError.invalid("Sepolia transaction unavailable or sender mismatch")
+            }
             let target = step == "token-approval" || step == "reset" ? token.contract : step == "permit2" ? EVMVenueClient.permit2 : venue.router
             try #require(tx["to"]?.string?.lowercased() == target.lowercased())
+            var receipt = try await rpc.historicalReceipt(hash: hash, transaction: tx)
+            // A historical read may hit a pruned backend in a provider's pool.
+            // Retry only a null result for an already mined journal entry.
+            if recheck, tx["blockHash"]?.string != nil {
+                for delay in [1, 3, 6] {
+                    guard receipt == .null else { break }
+                    try await Task.sleep(for: .seconds(delay))
+                    receipt = try await rpc.historicalReceipt(hash: hash, transaction: tx)
+                }
+            }
+            guard receipt != .null else { throw WalletError.invalid("Missing canonical receipt for " + venueID + " " + step) }
             try #require(receipt["transactionHash"]?.string?.lowercased() == hash.lowercased() && receipt["status"] == .string("0x1"))
             let height = try #require(receipt["blockNumber"]?.string)
+            try #require(tx["blockNumber"] == .string(height) && tx["transactionIndex"]?.string != nil && tx["transactionIndex"] == receipt["transactionIndex"])
+            let blockHash = try #require(receipt["blockHash"]?.string)
+            try #require((try? Data(strictHex: blockHash).count) == 32 && tx["blockHash"] == .string(blockHash))
             let number = try Ethereum.decodeQuantity(height)
             try #require(tip >= number && tip - number + 1 >= 12)
             let canonical = try await rpc.call("eth_getBlockByNumber", params: [.string(height), .bool(false)])
-            try #require(canonical["hash"] == receipt["blockHash"])
+            try #require(canonical["number"] == .string(height) && canonical["hash"] == .string(blockHash))
             let gas = try Ethereum.decodeQuantity(try #require(receipt["gasUsed"]?.string)) * Ethereum.decodeQuantity(try #require(receipt["effectiveGasPrice"]?.string))
             maximumOutlay += gas + (try Ethereum.decodeQuantity(try #require(tx["value"]?.string)))
             prior[hash] = (tx, receipt, gas)
             journal[index]["phase"] = .string("canonical-confirmed")
         }
-        if !journal.isEmpty { try persist(); print("Recovered " + String(journal.count) + " canonical Sepolia transactions without resending") }
+        if !journal.isEmpty {
+            if !recheck { try persist() }
+            print("Recovered " + String(journal.count) + " canonical Sepolia transactions without resending")
+        }
         let transferTopic = "0x" + Data("Transfer(address,address,uint256)".utf8).keccak256.hexString
         let ownerWord = try BridgeEndpoint.word(owner, networkID: 11155111).lowercased()
         func tokenTransfers(_ receipt: JSONValue, incoming: Bool) throws -> BigUInt {
@@ -182,6 +225,9 @@ private actor SepoliaTimingTransport: PrivateRequesting {
             return amount
         }
         func execute(_ preview: TransactionPreview, venue: String, step: String, fields: [String: JSONValue] = [:]) async throws -> BigUInt {
+            guard let (vault, password, wallet, store) = signer else {
+                throw WalletError.invalid("Read-only Sepolia recheck requires an existing transaction for each step")
+            }
             guard preview.transaction.chainID == 11155111 else { throw WalletError.invalid("Public swap execution requires the explicit Sepolia network") }
             maximumOutlay += preview.transaction.value + preview.transaction.gasLimit * preview.transaction.maxFee
             try #require(maximumOutlay <= budget)
@@ -200,7 +246,7 @@ private actor SepoliaTimingTransport: PrivateRequesting {
             journal.append(row)
             try persist()
             try #require(try await rpc.broadcast(raw) == hash)
-            print("Sepolia broadcast: " + venue + " " + step + " " + hash)
+            print("Sepolia broadcast: " + venue + " " + step)
             for _ in 0..<90 {
                 let receipt = try await rpc.call("eth_getTransactionReceipt", params: [.string(hash)])
                 if receipt != .null {
@@ -221,7 +267,13 @@ private actor SepoliaTimingTransport: PrivateRequesting {
             throw WalletError.invalid("Sepolia receipt timeout; inspect the saved hash before retrying")
         }
         var results: [[String: JSONValue]] = []
-        for venue in DexCatalog.all.filter({ $0.chainID == rpc.chain.id }) {
+        let venues = DexCatalog.all.filter { $0.chainID == rpc.chain.id }
+        try #require(!venues.isEmpty)
+        for venue in venues {
+            if recheck {
+                let steps = journal.filter { $0["venue"] == .string(venue.id) }.compactMap { $0["step"]?.string }
+                try #require(steps.contains("native-to-token") && steps.contains("token-to-native"))
+            }
             let received: BigUInt
             let selectedFee: UInt32
             let existingBuy = journal.first { $0["venue"] == .string(venue.id) && $0["step"] == .string("native-to-token") }
@@ -251,7 +303,9 @@ private actor SepoliaTimingTransport: PrivateRequesting {
                 let before = try await rpc.balance(address: owner, token: token)
                 let buy = try await dex.quote(sender: owner, input: nil, output: token, amount: "0.0001", venueID: venue.id, fee: 0)
                 _ = try await execute(dex.prepareSwap(buy, sender: owner), venue: venue.id, step: "native-to-token", fields: ["selectedFee": .string(String(buy.fee)), "minimumOut": .string(String(buy.minimumOut))])
-                received = try await rpc.balance(address: owner, token: token) - before
+                let afterBuy = try await rpc.balance(address: owner, token: token)
+                try #require(afterBuy > before)
+                received = afterBuy - before
                 try #require(received >= buy.minimumOut)
                 selectedFee = buy.fee
             }
@@ -283,22 +337,20 @@ private actor SepoliaTimingTransport: PrivateRequesting {
                     let before = try Ethereum.decodeQuantity(try #require(beforeValue.string))
                     let after = try Ethereum.decodeQuantity(try #require(afterValue.string))
                     try #require(after + saved.gas >= before + minimum)
-                } catch WalletError.rpcRejected(let code) where [-32000, -32001].contains(code) && venue.protocol == .v2 {
-                    // Pruned providers may reject old state even though they
-                    // retain receipts. Verify the exact pinned-router payout
-                    // calldata and real wrapped-native withdrawal event instead.
-                    try #require(input.prefix(4) == Data("swapExactTokensForETH(uint256,uint256,address[],address,uint256)".utf8).keccak256.prefix(4))
-                    let ownerNumber = BigUInt(try Data(strictHex: owner))
-                    try #require(input.count >= 260 && BigUInt(input[100..<132]) == ownerNumber)
-                    let pathOffset = try #require(Int(exactly: BigUInt(input[68..<100])))
-                    try #require(pathOffset <= input.count)
-                    let start = 4 + pathOffset
-                    try #require(start >= 4 && start <= input.count - 96)
-                    try #require(BigUInt(input[start..<(start + 32)]) == 2)
-                    let wrapped = try await EVMVenueClient(rpc: rpc).verify(venue)
-                    let tokenBytes = try Data(strictHex: token.contract), wrappedBytes = try Data(strictHex: wrapped)
-                    try #require(Data(input[(start + 44)..<(start + 64)]) == tokenBytes)
-                    try #require(Data(input[(start + 76)..<(start + 96)]) == wrappedBytes)
+                } catch WalletError.rpcRejected(let code) where [-32000, -32001, 4444].contains(code) && [.v2, .v3Router02].contains(venue.protocol) {
+                    // Old state may be unavailable while canonical receipts remain.
+                    // Rebuild the entire sale including path, exact minimum,
+                    // recipient and Router02 unwrap. A matching event alone is insufficient.
+                    let client = EVMVenueClient(rpc: rpc)
+                    let wrapped = try await client.verify(venue)
+                    let deadlineOffset = venue.protocol == .v2 ? 132 : 4
+                    try #require(input.count >= deadlineOffset + 32)
+                    let deadline = BigUInt(input[deadlineOffset..<(deadlineOffset + 32)])
+                    let fee = venue.protocol == .v2 ? selectedFee : try Self.router02Swap(input, output: wrapped).fee
+                    let sale = try client.invocation(venue: venue, sender: owner, input: token, output: nil,
+                                                     path: [token.contract, wrapped], amount: amount, minimum: minimum,
+                                                     deadline: deadline, fee: fee, stable: false)
+                    guard input == sale.data else { throw WalletError.invalid("Saved Sepolia sale differs from the exact reviewed route") }
                     let topic = "0x" + Data("Withdrawal(address,uint256)".utf8).keccak256.hexString
                     let routerWord = try BridgeEndpoint.word(venue.router, networkID: 11155111).lowercased()
                     guard case .array(let logs) = saved.receipt["logs"] else { throw WalletError.invalid("Missing canonical wrapped withdrawal logs") }
@@ -306,6 +358,7 @@ private actor SepoliaTimingTransport: PrivateRequesting {
                     for row in logs {
                         guard row["address"]?.string?.lowercased() == wrapped.lowercased(), case .array(let topics) = row["topics"], topics.count == 2,
                               topics[0].string?.lowercased() == topic, topics[1].string?.lowercased() == routerWord else { continue }
+                        try #require(row["removed"] != .bool(true) && row["transactionHash"] == saved.receipt["transactionHash"] && row["blockHash"] == saved.receipt["blockHash"])
                         let data = try Data(strictHex: try #require(row["data"]?.string))
                         try #require(data.count == 32)
                         paid += BigUInt(data)
@@ -330,7 +383,7 @@ private actor SepoliaTimingTransport: PrivateRequesting {
             let fee = try await execute(dex.prepareSwap(sell, sender: owner), venue: venue.id, step: "token-to-native", fields: ["minimumOut": .string(String(sell.minimumOut))])
             let tokenAfter = try await rpc.balance(address: owner, token: token)
             let nativeAfter = try await rpc.balance(address: owner)
-            try #require(tokenBefore - tokenAfter == amount)
+            try #require(tokenBefore == tokenAfter + amount)
             try #require(nativeAfter + fee >= nativeBefore + sell.minimumOut)
             journal[journal.count - 1]["liveBalanceChecks"] = .bool(true)
             journal[journal.count - 1]["nativeBefore"] = .string(String(nativeBefore))
@@ -351,9 +404,12 @@ private actor SepoliaTimingTransport: PrivateRequesting {
             journal[index]["phase"] = .string("canonical-confirmed")
             try persist()
         }
-        for index in results.indices { results[index]["result"] = .string("public-testnet-round-trip-canonical-confirmed-and-balances-checked") }
+        try #require(results.count == venues.count)
+        for index in results.indices where results[index]["result"] == .string("balances-checked-awaiting-canonical-confirmations") {
+            results[index]["result"] = .string("public-testnet-round-trip-canonical-confirmed-and-balances-checked")
+        }
         let report: [String: JSONValue] = ["chainID": .number(11155111), "mainnetFundsUsed": .bool(false), "venues": .array(results.map(JSONValue.object)), "transactions": .array(journal.map(JSONValue.object)), "maximumOutlayWei": .string(String(maximumOutlay))]
-        try JSONEncoder().encode(report).write(to: base.appendingPathComponent("sepolia-executed.json"), options: .atomic)
+        try JSONEncoder().encode(report).write(to: base.appendingPathComponent(recheck ? "sepolia-rechecked.json" : "sepolia-executed.json"), options: .atomic)
         print("Sepolia public round trips passed for " + String(results.count) + " DEX deployments")
     }
 

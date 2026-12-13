@@ -61,11 +61,40 @@ extension BridgeClient {
             throw WalletError.invalid(L("message.invalid_bridge_activity_metadata"))
         }
         let lower = tip > 1_999 ? tip - 1_999 : 0
+        return try await Self.deliveryCandidate(rpc: rpc, contract: contract, guid: guid, range: lower...tip)
+    }
+
+    // The caller verifies the chain first. A candidate can only be used as
+    // input to status(), never as delivery evidence in its own right.
+    static func deliveryCandidate(rpc: RPCClient, contract: String, guid: String, range: ClosedRange<BigUInt>) async throws -> String? {
+        try Task.checkCancellation()
+        let lower = range.lowerBound, tip = range.upperBound
+        // The app always requests 2,000 blocks. Larger windows are for the
+        // opt-in historical testnet runner, with its own bounded paging.
+        let limit: BigUInt = rpc.chain.isTestnet ? 50_000 : 2_000
+        guard tip.bitWidth <= 64, tip - lower < limit, Ethereum.validateAddress(contract),
+              guid.hasPrefix("0x"), (try? Data(strictHex: guid).count) == 32 else {
+            throw WalletError.invalid(L("message.invalid_bridge_activity_metadata"))
+        }
         let topic = Self.event("OFTReceived(bytes32,uint32,address,uint256)")
-        let result = try await rpc.call("eth_getLogs", params: [.object([
-            "address": .string(contract), "fromBlock": .string(Ethereum.quantity(lower)),
-            "toBlock": .string(Ethereum.quantity(tip)), "topics": .array([.string(topic), .string(guid)])
-        ])])
+        let result: JSONValue
+        do {
+            result = try await rpc.call("eth_getLogs", params: [.object([
+                "address": .string(contract), "fromBlock": .string(Ethereum.quantity(lower)),
+                "toBlock": .string(Ethereum.quantity(tip)), "topics": .array([.string(topic), .string(guid)])
+            ])])
+        } catch WalletError.rpcRejected(let code) where
+            tip - lower < 2_000 && (([-32005, -32602, -32000].contains(code) && tip - lower >= 125) ||
+            (code == -32603 && tip - lower >= 1_000)) {
+            // Never widen the selected window or split a transport/rate-limit failure.
+            let mid = (lower + tip) / 2
+            let first = try await deliveryCandidate(rpc: rpc, contract: contract, guid: guid, range: lower...mid)
+            let second = try await deliveryCandidate(rpc: rpc, contract: contract, guid: guid, range: (mid + 1)...tip)
+            guard first == nil || second == nil else {
+                throw WalletError.invalid(L("message.bridge_event_is_missing_duplicated_or_from_another_contract"))
+            }
+            return first ?? second
+        }
         guard case .array(let logs) = result else { throw WalletError.invalid(L("message.bridge_receipt_is_missing_events")) }
         if logs.isEmpty { return nil }
         guard logs.count == 1, let log = logs.first, log["removed"] == .bool(false),
@@ -83,7 +112,7 @@ extension BridgeClient {
         switch endpoint {
         case .evm(let rpc):
             try await rpc.verifyChain()
-            let result = try await rpc.call("eth_getTransactionReceipt", params: [.string(hash)])
+            let result = try await rpc.historicalReceipt(hash: hash)
             if result == .null { return nil }
             guard result["transactionHash"]?.string?.lowercased() == hash.lowercased(), let status = result["status"]?.string,
                   try Ethereum.decodeQuantity(status) == 1 else { throw WalletError.invalid(L("message.bridge_execution_failed_or_its_receipt_is_invalid")) }

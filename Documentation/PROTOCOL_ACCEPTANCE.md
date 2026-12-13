@@ -1,8 +1,68 @@
 # Protocol execution acceptance
 
-Developer validation on 2026-11-11. These results describe specific executions;
-they are not a security audit or a guarantee of future liquidity, RPC access,
-message delivery or production-funds safety.
+These results cover specific deployments, fixtures and dates. They cannot
+guarantee future liquidity, RPC access, message delivery or production safety.
+
+## 2026-12-13 execution run
+
+The [per-deployment results](protocol-checks-2026-12-13.json) separate
+signed test transactions from unsigned public probes. The local fork rows
+include successful setup and approval transactions.
+
+| Flow | Evidence | Limits |
+|---|---|---|
+| TRON Nile · SunSwap V2 | A new test TRX purchase, authorization and sale of half the received test USDT all solidified. Exact token debit and TRX output including the receipt fee passed. | Testnet V2 only. |
+| Ethereum and BSC DEX | 14 of 15 venues passed on isolated forks, with 72 locally confirmed transactions across those runs. All six BSC venues and eight Ethereum venues passed. | The Ethereum Balancer V3 Vault and all 30 sampled pools reported paused. The PRL/WETH trade stopped before signing. |
+| Stargate ETH ↔ BSC and Allbridge ETH → TRON | All three source flows passed on isolated forks, including nine local transactions, USDT debits and source GUIDs. | No cross-fork relay. No TRON source transaction. |
+| Classic native pools | All eight local cases passed deposit, synchronization, proof, withdrawal, payout and replay rejection using genuine verifier code. | Fresh history on isolated ETH and BSC chains. No TRON pools or mainnet withdrawals. |
+
+### Public testnet receipt checks
+
+* **Stargate Sepolia → BSC Testnet remains unverified.** The original
+  source receipt and GUID were recovered, but historical receipts were
+  intermittently unavailable. The recipient balance increase met the minimum.
+  No matching GUID event was found in the checked ranges. A separate
+  recipient-filtered scan of BSC Testnet blocks 142,110,879 through
+  148,194,529 (122 pages) returned no qualifying USDT credit. The testnet
+  index returned HTTP 403. These results do not establish whether the message
+  was delivered. No transfer was repeated.
+* **Sepolia Uniswap V2/V3/V4 passed historical verification.** All ten
+  original transactions were checked against canonical blocks using
+  `ethereum-sepolia.publicnode.com` over Tor. The node rejected old balance
+  queries with code 4444. For V2 and V3, the verifier rebuilt the complete
+  sale calldata and verified wrapped-native withdrawal events. For V4 it
+  checked the original live balances against gas and minimum output.
+  No new Sepolia transactions were sent.
+
+### Read-only probes and build
+
+The ordinary regression suite passed 207 tests in 37 suites. Public execution
+and fork tests are opt-in and are counted separately. The privacy boundary
+check and the ad-hoc signed macOS development build passed.
+
+Public read-only checks through bundled Tor covered all six bridge quotes
+and the eight pool contracts. A public proof passed on each of ETH and BSC.
+Of 82 EVM DEX deployments, 54 passed swap simulation, four reached quote
+only and 20 reached deployment verification only. Four checks failed twice.
+The Ethereum Balancer Vault was paused, the Arbitrum LFJ pair had no quote,
+and the Blast node failed through Tor for Sushi V2 and Uniswap V3. A separate
+Blast PublicNode check returned HTTP 403 for both. Four further Blast
+endpoints failed with HTTP 400, a Tor transport error, HTTP 404 and a
+second Tor transport error. The final combined chain and venue probe
+failed at chain ID verification. No
+endpoint change was applied. On Arbitrum, LFJ could not fill the full
+0.001 ETH or 0.00001 ETH input. A partial quote stays ineligible for signing.
+
+TRON V2 and SUN Universal Router with the explicit on-chain V2 path passed
+simulation twice. Independent token and Permit2 preparation passed without
+a quote. The SUN smart route service returned HTTP 403 on both attempts.
+
+The initial Ethereum fork returned control or RPC errors. The successful
+Ethereum cases used a new fork through Ethereum PublicNode over Tor.
+Pausing is an upstream protocol condition. A blocked trade counts as an
+execution failure even when the client correctly refuses to sign.
+
+## 2026-11-11 baseline
 
 The ordinary regression run including asset grouping passed 152 Swift tests in 31 suites, with
 public execution tests opt-in. The source-audit tooling's 14 tests also passed.
@@ -10,7 +70,7 @@ Privacy source checks, 1,667 matching localization keys and repository-relative
 documentation checks passed. Bundled Tor smoke testing verified its exit route,
 the default EVM chain identity and request blocking after Tor stopped.
 
-## Verified execution scope
+### Verified execution scope in November
 
 | Area | Environment | Evidence and limits |
 |---|---|---|
@@ -142,6 +202,12 @@ node Tools/ProtocolAcceptance/create-test-wallets.cjs
 VEIL_NILE_EXECUTION=1 ./Scripts/swift.sh test --filter NileExecutionTests
 ~~~
 
+The Nile runner records test hashes in `nile-pending.json` before broadcast.
+If interrupted, inspect those hashes and the test account before archiving
+the pending file. A new run refuses to spend while that file exists.
+The return leg checks the exact token debit and the TRX increase after adding
+back the solidified transaction fee. A missing fee fails this check.
+
 SUN smart routing, TRON bridge-source execution, public bridge delivery and full existing-pool history acceptance remain outside
 these successful execution results. Nile V2 success is not a SUN smart-router test.
 
@@ -165,9 +231,9 @@ half of the received test USDC for the return leg. Maximum outlay is capped at
 and balance checks. A saved journal is rechecked by hash, sender, target and
 canonical receipt before resuming. Completed steps are not sent again; prior
 V2 completion also checks token transfer logs and historical native balances.
-If the RPC rejects historical state, the harness instead checks the exact
-pinned-router recipient/path and canonical wrapped-native withdrawal event;
-the final report states which evidence was available.
+If the RPC rejects historical state for V2 or V3, the harness checks the exact
+pinned-router calldata and canonical wrapped-native withdrawal event instead.
+The report identifies which evidence was available.
 An unknown or failed saved receipt blocks resumption.
 Optional developer timings record only RPC method, public four-byte selector,
 completion state and time in ignored local storage, never request/response bodies,
@@ -191,6 +257,51 @@ canonical destination receipt through the normal BridgeClient and checks the
 receiving balance increase. A saved pending source is monitored by its original
 hash without a second send. Receiving does not require test BNB; BSC-initiated
 swaps or reverse transfers require separate test BNB for gas.
+
+### Read-only receipt checks
+
+These modes never create a signer or broadcast. They require the existing
+test account metadata and completed swap journal or pending bridge record.
+A missing step fails the check even if execution flags are also set.
+The read-only swap check does not require the original funding receipt.
+For a mined transaction with a missing direct receipt, the bridge and test
+runner can retrieve block receipts from the same node. They check the
+transaction hash and index, block height and hash, canonical confirmations,
+execution result and protocol-specific evidence.
+
+~~~bash
+VEIL_SEPOLIA_VERIFY=1 VEIL_SEPOLIA_RECHECK=1 \
+  ./Scripts/swift.sh test --filter SepoliaExecutionTests
+VEIL_STARGATE_TESTNET=1 VEIL_STARGATE_RECHECK=1 VEIL_STARGATE_WAIT_SECONDS=60 \
+  ./Scripts/swift.sh test --filter BridgeTestnetExecutionTests
+~~~
+
+Only in recheck mode, `VEIL_SEPOLIA_RECHECK_RPC` and
+`VEIL_BSC_TESTNET_RECHECK_RPC` can select HTTPS endpoints over Tor.
+The selected node sees the test queries and must pass chain ID checks.
+For mined Sepolia transactions the recheck retries missing receipts up to
+three times. Errors or inconsistent receipts do not trigger this retry.
+
+With a saved test diagnostic matching the original hash, the GUID can be
+used as a search hint. Setting `VEIL_STARGATE_TESTNET_INDEX=1` additionally
+discloses the public source transaction hash to LayerZero Scan's testnet
+index over Tor. Setting `VEIL_STARGATE_RECIPIENT_SCAN=1` instead of using
+the default GUID log filter looks for token credits to the dedicated test
+recipient on the selected destination RPC. That node sees the test address.
+Both options exist only in the recheck test. A candidate transaction hash
+cannot establish delivery without both chain receipts.
+
+For older Stargate transfers, use a dedicated recipient with no other activity.
+The recheck scans at most 128 pages of up to 50,000 blocks. It reduces
+the page size for rejected ranges. After 20 pages it tries to narrow the
+range using historical balances. If the node has pruned old state, the
+scan continues from the first unchecked block. The recheck accepts
+`VEIL_STARGATE_SCAN_FROM` as an inclusive decimal block height for resuming
+a search. A scan that stops at its time or page limit cannot establish
+non-delivery. The app's recent search remains limited to 2,000 blocks.
+Verification requires a canonical destination event matching the source
+GUID, chain, recipient and minimum amount, plus a balance increase. Missing
+archive data or an unrelated balance change can leave delivery unverified.
 
 Public testnet transaction hashes and execution journals remain beneath ignored
 `.build/ProtocolAcceptance/`; never publish test credentials or signed archives.

@@ -35,6 +35,10 @@ import BigInt
         let account = try #require(wallet.allAccounts.first { $0.profileID == "tron" })
         let sender = account.networkAddress
         let store = try LocalStore(url: directory.appendingPathComponent("local.sealed"), testingKey: Data.secureRandom(count: 32))
+        let pendingURL = root.appendingPathComponent(".build/ProtocolAcceptance/nile-pending.json")
+        guard !FileManager.default.fileExists(atPath: pendingURL.path) else {
+            throw WalletError.invalid("Inspect the pending Nile transaction before starting another test")
+        }
         var hashes: [String] = []
 
         func execute(_ plan: NativeTransferPlan) async throws -> Activity {
@@ -47,8 +51,9 @@ import BigInt
             var archive = try TransactionArchive(activityID: activity.id, walletID: wallet.id, plan: plan, signed: signed)
             archive.activity = activity
             try await store.saveTransaction(archive)
-            try #require(try await native.broadcast(signed) == signed.hash)
             hashes.append(signed.hash)
+            try JSONEncoder().encode(hashes).write(to: pendingURL, options: .atomic)
+            try #require(try await native.broadcast(signed) == signed.hash)
             for _ in 0..<90 {
                 let result = try await native.observe(activity: activity, archive: archive)
                 if result.phase == .confirmed {
@@ -66,22 +71,34 @@ import BigInt
         let initial = try await client.balance(address: sender, token: token)
         let buy = try await dex.quote(sender: sender, input: nil, output: token, amount: "1", mode: .v2)
         _ = try await execute(dex.prepareSwap(buy, sender: sender))
-        let received = try await client.balance(address: sender, token: token) - initial
+        let afterBuy = try await client.balance(address: sender, token: token)
+        try #require(afterBuy > initial)
+        let received = afterBuy - initial
         try #require(received >= buy.minimumOut)
         let amount = received / 2
         try #require(amount > 1)
         let amountText = Ethereum.formatUnits(amount, decimals: token.decimals, precision: token.decimals)
-        var sell = try await dex.quote(sender: sender, input: token, output: nil, amount: amountText, mode: .v2)
-        if try await dex.needsApproval(sell, sender: sender) {
-            let approval = try await execute(dex.prepareApproval(sell, sender: sender))
+        let intent = try TronDexAuthorization(chain: chain, sender: sender, input: token, amount: amountText, mode: .v2)
+        for _ in 0..<2 {
+            if try await dex.authorizationSteps(intent).isEmpty { break }
+            let approval = try await execute(dex.prepareApproval(intent))
             try #require(DexApprovalProgress.resolveTron(hash: approval.hash, activities: [approval], walletID: wallet.id, sender: sender, chainID: chain.id) == .ready)
-            sell = try await dex.quote(sender: sender, input: token, output: nil, amount: amountText, mode: .v2)
         }
+        try #require(try await dex.authorizationSteps(intent).isEmpty)
+        let sell = try await dex.quote(sender: sender, input: token, output: nil, amount: amountText, mode: .v2)
         try #require(try await !dex.needsApproval(sell, sender: sender))
         let before = try await client.balance(address: sender, token: token)
-        _ = try await execute(dex.prepareSwap(sell, sender: sender))
-        try #require(before - (try await client.balance(address: sender, token: token)) == amount)
+        let balances = NativeBalanceClient(transport: transport, chain: chain, isolation: "nile-execution")
+        let nativeBefore = try await balances.balance(account: account)
+        let sale = try await execute(dex.prepareSwap(sell, sender: sender))
+        let after = try await client.balance(address: sender, token: token)
+        try #require(after + amount == before)
+        let feeText = try #require(sale.transaction?.observation.executionFee)
+        let fee = try #require(BigUInt(feeText))
+        let nativeAfter = try await balances.balance(account: account)
+        try #require(sell.minimumOut > 0 && nativeAfter + fee >= nativeBefore + sell.minimumOut)
         let report: [String: Any] = ["network": "TRON Nile", "result": "native-to-token-approve-token-to-native-solidified", "transactionHashes": hashes, "mainnetFundsUsed": false]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: root.appendingPathComponent(".build/ProtocolAcceptance/nile-executed.json"), options: .atomic)
+        try FileManager.default.removeItem(at: pendingURL)
     }
 }

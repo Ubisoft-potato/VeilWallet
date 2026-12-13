@@ -60,7 +60,8 @@ private struct VenueMock: PrivateRequesting {
                 let index = BigUInt(try Data(strictHex: String(data.dropFirst(10))))
                 result = try address(index == 0 ? coinA : (index == 1 ? coinB : wrappedCoin))
             case sel("isPoolRegistered(address)"), sel("isPoolInitialized(address)"): result = word(scenario == "unregistered" ? 0 : 1)
-            case sel("isPoolPaused(address)"): result = word(scenario == "paused" ? 1 : 0)
+            case sel("isPoolPaused(address)"): result = word(["paused", "vaultPaused"].contains(scenario) ? 1 : 0)
+            case sel("isVaultPaused()"): result = word(scenario == "vaultPaused" ? 1 : 0)
             case sel("getPoolTokens(address)"):
                 result = .string("0x" + (try ContractABI.parameters(types: ["address[]"], arguments: [ContractABI.json([coinA, coinB, wrappedCoin])])).hexString)
             default: result = word(1) // successful fixed local write simulation only
@@ -233,6 +234,18 @@ struct DexVenueTests {
             return fee == 2500 ? 200 : (fee == 10000 ? 0 : 100)
         }
         #expect(best.fee == 2500); #expect(best.amount == 200)
+        await #expect(throws: WalletError.rpcRejected(-32603)) {
+            _ = try await client.bestFee([100, 500]) { _ in throw WalletError.rpcRejected(-32603) }
+        }
+        let partial = WalletError.invalid(L("message.lb_liquidity_cannot_fill_the_complete_input_amount"))
+        await #expect(throws: partial) {
+            _ = try await client.bestFee([10, 20, 30, 40]) { _ in throw partial }
+        }
+        let remaining = try await client.bestFee([100, 500]) { fee in
+            guard fee == 500 else { throw WalletError.rpcRejected(3) }
+            return 40
+        }
+        #expect(remaining.fee == 500 && remaining.amount == 40)
         let tie = try await client.bestFee([500, 100]) { _ in 200 }
         #expect(tie.fee == 100)
         do { _ = try await client.bestFee([500]) { _ in throw WalletError.invalid("No pool") }; Issue.record("Unavailable pool became a quote") } catch {}
@@ -249,11 +262,17 @@ struct DexVenueTests {
         let receiver = BigUInt(try Data(strictHex: testSender))
         #expect(refund == ContractABI.word(0) + ContractABI.word(receiver) + ContractABI.word(0))
     }
-    @Test(arguments: ["partialLB", "unregistered", "paused"])
+    @Test(arguments: ["partialLB", "unregistered", "paused", "vaultPaused"])
     func partialLBAndUnregisteredBalancerPoolsCannotProduceSwapQuotes(scenario: String) async throws {
         let venue = DexCatalog.find(scenario == "partialLB" ? "lfj-lb-43114" : "balancer-v3-1")!, chain = Chain.defaults.first { $0.id == venue.chainID }!
         let dex = DexClient(rpc: RPCClient(transport: VenueMock(venue: venue, scenario: scenario), chain: chain, isolation: "test"))
         let input = try Token(chainID: chain.id, contract: coinA, symbol: "IN", decimals: 6), output = try Token(chainID: chain.id, contract: coinB, symbol: "OUT", decimals: 6)
-        do { _ = try await dex.quote(sender: testSender, input: input, output: output, amount: "1", venueID: venue.id, fee: 20, poolID: poolCoin); Issue.record("Invalid pool quote accepted") } catch {}
+        do {
+            _ = try await dex.quote(sender: testSender, input: input, output: output, amount: "1", venueID: venue.id, fee: 20, poolID: poolCoin)
+            Issue.record("Invalid pool quote accepted")
+        } catch WalletError.invalid(let message) {
+            if scenario == "paused" { #expect(message == L("dex.balancer_pool_paused")) }
+            if scenario == "vaultPaused" { #expect(message == L("dex.balancer_vault_paused")) }
+        }
     }
 }

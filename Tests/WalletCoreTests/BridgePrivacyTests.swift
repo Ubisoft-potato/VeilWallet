@@ -147,6 +147,15 @@ struct BridgePrivacyTests {
         let source = BridgeCatalog.find("stargate-usdt-eth")!, destination = BridgeCatalog.find("stargate-usdt-bsc")!
         let record = BridgeTransferRecord(sourceID: source.id, destinationID: destination.id, sender: bridgeOwner, recipient: bridgeOwner, sourceOFT: source.contract, destinationOFT: destination.contract, amount: "10000000", minimumDestination: "9900000000000000000")
         let sourceHash = "0x" + String(repeating: "01", count: 32), destinationHash = "0x" + String(repeating: "02", count: 32)
+        let history = BridgeClient(transport: BridgeReceiptRPC(problem: "blockReceipt"), chains: chains, isolation: "test")
+        let recovered = try await history.status(record: record, sourceHash: sourceHash, destinationHash: destinationHash)
+        #expect(recovered.record.delivered(for: sourceHash))
+        for problem in ["wrongPosition", "wrongBlockHash", "wrongTx", "wrongHeight"] {
+            let invalid = BridgeClient(transport: BridgeReceiptRPC(problem: problem), chains: chains, isolation: "test")
+            await #expect(throws: WalletError.self) {
+                try await invalid.status(record: record, sourceHash: sourceHash, destinationHash: destinationHash)
+            }
+        }
         let good = BridgeClient(transport: BridgeReceiptRPC(), chains: chains, isolation: "test")
         let pending = try await good.status(record: record, sourceHash: sourceHash)
         #expect(pending.label == L("message.source_confirmed_destination_receipt_unverified")); #expect(pending.record.destinationVerified != true)
@@ -157,6 +166,13 @@ struct BridgePrivacyTests {
         #expect(delivered.record.receivedAmount == "10000000000000000000")
         let found = try await good.status(record: record, sourceHash: sourceHash, searchRecent: true)
         #expect(found.record.destinationHash == destinationHash && found.record.destinationVerified == true)
+        let limited = BridgeClient(transport: BridgeReceiptRPC(problem: "split"), chains: chains, isolation: "test")
+        let split = try await limited.status(record: record, sourceHash: sourceHash, searchRecent: true)
+        #expect(split.record.delivered(for: sourceHash))
+        let throttled = BridgeClient(transport: BridgeReceiptRPC(problem: "rate"), chains: chains, isolation: "test")
+        await #expect(throws: WalletError.rateLimited(30)) {
+            try await throttled.status(record: record, sourceHash: sourceHash, searchRecent: true)
+        }
         let missing = BridgeClient(transport: BridgeReceiptRPC(problem: "empty"), chains: chains, isolation: "test")
         let absent = try await missing.status(record: record, sourceHash: sourceHash, searchRecent: true)
         #expect(absent.record.destinationHash == nil && absent.record.destinationVerified == false)
@@ -164,7 +180,7 @@ struct BridgePrivacyTests {
         let waiting = try await slow.status(record: record, sourceHash: sourceHash, searchRecent: true)
         #expect(waiting.record.destinationHash == destinationHash && waiting.record.destinationVerified == false)
         #expect(try await good.status(record: waiting.record, sourceHash: sourceHash).record.destinationVerified == true)
-        for problem in ["removed", "duplicate", "range", "recipient", "amount", "guid", "reorg"] {
+        for problem in ["splitDuplicate", "removed", "duplicate", "range", "recipient", "amount", "guid", "reorg"] {
             let client = BridgeClient(transport: BridgeReceiptRPC(problem: problem), chains: chains, isolation: "test")
             await #expect(throws: WalletError.self) { try await client.status(record: record, sourceHash: sourceHash, searchRecent: true) }
         }
@@ -255,25 +271,50 @@ private struct BridgeReceiptRPC: PrivateRequesting {
             let contract = BridgeCatalog.find("stargate-usdt-bsc")!.contract
             let topic = BridgeClient.event("OFTReceived(bytes32,uint32,address,uint256)")
             let guid = "0x" + String(repeating: "04", count: 32)
-            #expect(params == [.object(["fromBlock": .string(problem == "pending" ? "0x132" : "0x831"), "toBlock": .string(problem == "pending" ? "0x901" : "0x1000"), "address": .string(contract), "topics": .array([.string(topic), .string(guid)])])])
+            let low = params[0]["fromBlock"]?.string
+            let high = params[0]["toBlock"]?.string
+            if problem == "split" || problem == "splitDuplicate" {
+                if low == "0x831" && high == "0x1000" { throw WalletError.rpcRejected(-32005) }
+                #expect((low == "0x831" && high == "0xc18") || (low == "0xc19" && high == "0x1000"))
+            } else {
+                #expect(params == [.object(["fromBlock": .string(problem == "pending" ? "0x132" : "0x831"), "toBlock": .string(problem == "pending" ? "0x901" : "0x1000"), "address": .string(contract), "topics": .array([.string(topic), .string(guid)])])])
+                if problem == "rate" { throw WalletError.rateLimited(30) }
+            }
             let row: JSONValue = .object(["address": .string(contract), "topics": .array([.string(topic), .string(guid), .string(try BridgeEndpoint.word(bridgeOwner, networkID: 56))]),
-                "blockNumber": .string(problem == "range" ? "0x830" : "0x900"), "removed": .bool(problem == "removed"),
+                "blockNumber": .string(problem == "range" ? "0x830" : low == "0xc19" ? "0xd00" : "0x900"), "removed": .bool(problem == "removed"),
                 "transactionHash": .string("0x" + String(repeating: "02", count: 32))])
-            result = .array(problem == "empty" ? [] : problem == "duplicate" ? [row, row] : [row])
+            result = .array(problem == "empty" || (problem == "split" && low == "0xc19") ? [] : problem == "duplicate" ? [row, row] : [row])
         }
         else if method == "eth_getBlockByNumber" {
             let tip = bsc && problem == "pending" ? "0x901" : "0x1000"
             result = .object(["number": params[0] == .string("latest") ? .string(tip) : params[0],
                               "hash": .string(bsc && problem == "reorg" ? "0x" + String(repeating: "07", count: 32) : hash)])
         }
-        else if method == "eth_getTransactionReceipt" {
+        else if method == "eth_getTransactionReceipt", !bsc, ["blockReceipt", "wrongPosition", "wrongBlockHash", "wrongTx", "wrongHeight"].contains(problem) {
+            result = .null
+        }
+        else if method == "eth_getTransactionByHash", !bsc {
+            result = .object(["hash": params[0], "blockHash": .string(hash), "blockNumber": .string("0x1"), "transactionIndex": .string("0x0")])
+        }
+        else if method == "eth_getTransactionReceipt" || method == "eth_getBlockReceipts" {
             let guid = "0x" + String(repeating: bsc && problem == "guid" ? "05" : "04", count: 32)
             let owner = bsc && problem == "recipient" ? "0x1111111111111111111111111111111111111111" : bridgeOwner
             let topic = BridgeClient.event(bsc ? "OFTReceived(bytes32,uint32,address,uint256)" : "OFTSent(bytes32,uint32,address,uint256,uint256)")
             let pool = BridgeCatalog.find(bsc ? "stargate-usdt-bsc" : "stargate-usdt-eth")!
             let data = bsc ? ContractABI.word(30101) + ContractABI.word(problem == "amount" ? 1 : BigUInt(10).power(19)) : ContractABI.word(30102) + ContractABI.word(10_000_000) + ContractABI.word(10_000_000)
             let log: JSONValue = .object(["address": .string(pool.contract), "topics": .array([.string(topic), .string(guid), .string(try BridgeEndpoint.word(owner, networkID: pool.networkID))]), "data": .string("0x" + data.hexString)])
-            result = .object(["transactionHash": params[0], "status": .string("0x1"), "blockNumber": .string(bsc ? "0x900" : "0x1"), "blockHash": .string(hash), "logs": .array([log])])
+            if method == "eth_getBlockReceipts" {
+                #expect(!bsc && params == [.string("0x1")])
+                result = .array([.object([
+                    "transactionHash": .string("0x" + String(repeating: problem == "wrongTx" ? "02" : "01", count: 32)),
+                    "transactionIndex": .string(problem == "wrongPosition" ? "0x1" : "0x0"),
+                    "status": .string("0x1"), "blockNumber": .string(problem == "wrongHeight" ? "0x2" : "0x1"),
+                    "blockHash": .string(problem == "wrongBlockHash" ? "0x" + String(repeating: "06", count: 32) : hash),
+                    "logs": .array([log])
+                ])])
+            } else {
+                result = .object(["transactionHash": params[0], "status": .string("0x1"), "blockNumber": .string(bsc ? "0x900" : "0x1"), "blockHash": .string(hash), "logs": .array([log])])
+            }
         } else { throw WalletError.invalid("Unexpected receipt RPC") }
         return try JSONEncoder().encode(JSONValue.object(["jsonrpc": .string("2.0"), "id": body["id"]!, "result": result]))
     }

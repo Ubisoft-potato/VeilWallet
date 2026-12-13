@@ -966,7 +966,7 @@
     },
     {
       "path": "Sources/WalletCore/Resources/en.lproj/Localizable.strings",
-      "sha256": "247ab15ffdd9ddad92d7bac22a38d0c199ea805021cbe981658ba714d4f42725",
+      "sha256": "31244448e2a29eb7bb50ff7f897afb25f96373fab08cc485e2074a3e1668e745",
       "rules": [
         "secret-literal"
       ],
@@ -982,7 +982,7 @@
     },
     {
       "path": "Sources/WalletCore/Resources/zh-Hans.lproj/Localizable.strings",
-      "sha256": "923fa05d4ed7abb539d51a82afb256deef8fc5d8f4b0e3b1e96a533865644be1",
+      "sha256": "688ed76b4bcecb536eefa93044d16ebce51e346c34f44b0fb7918bc23a01f36a",
       "rules": [
         "secret-literal"
       ],
@@ -999,7 +999,7 @@
     },
     {
       "path": "Tests/WalletCoreTests/BridgePrivacyTests.swift",
-      "sha256": "64a4afeb27f3a23887aba2519e3db1357260803322d2903ac2c964de79959fa3",
+      "sha256": "053f7dff7a50e88fc70d6d529fe8936f231fcc7c302f03a2905d9509b0f1eb51",
       "rules": [
         "hex-32-bytes"
       ],

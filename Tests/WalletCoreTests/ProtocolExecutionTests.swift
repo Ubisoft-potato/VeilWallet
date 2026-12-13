@@ -77,7 +77,9 @@ import BigInt
         let quote = try await dex.quote(sender: owner, input: nil, output: token, amount: "0.001", venueID: entryVenue, fee: fee, poolID: pool)
         print("Execution stage: " + venueID + " bootstrap send")
         try await execute(dex.prepareSwap(quote, sender: owner))
-        let received = try await rpc.balance(address: owner, token: token) - initial
+        let afterBuy = try await rpc.balance(address: owner, token: token)
+        try #require(afterBuy > initial)
+        let received = afterBuy - initial
         try #require(received >= quote.minimumOut)
 
         let amount = received / 2
@@ -104,6 +106,7 @@ import BigInt
         let outputAfter = try await rpc.balance(address: owner, token: output)
         // stETH transfers convert pooled ETH to integer shares and back.
         // One wei may remain after that round-trip; ordinary ERC20s stay exact.
+        try #require(inputBefore >= inputAfter)
         let spent = inputBefore - inputAfter
         if venue.protocol == .curveETH { try #require(spent <= amount && amount - spent <= 2) }
         else { try #require(spent == amount) }

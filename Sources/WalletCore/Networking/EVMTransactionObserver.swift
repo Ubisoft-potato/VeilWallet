@@ -6,11 +6,8 @@ public extension RPCClient {
     func observe(activity: Activity) async throws -> TransactionObservation {
         guard activity.chainID == chain.id, (try? Data(strictHex: activity.hash).count) == 32 else { throw WalletError.invalid(L("message.invalid_transaction_record_network_or_hash")) }
         try await verifyChain()
-        let receipt = try await call("eth_getTransactionReceipt", params: [.string(activity.hash)])
+        var receipt = try await call("eth_getTransactionReceipt", params: [.string(activity.hash)])
         if receipt == .null {
-            if activity.transaction?.observation.blockHash != nil, [.confirmed, .failed, .cancelled, .confirming, .replaced].contains(activity.phase) {
-                return TransactionObservation(.reorged, detail: L("message.a_previously_mined_receipt_is_unavailable_possibly_due_to_reorganization"))
-            }
             let tx = try await call("eth_getTransactionByHash", params: [.string(activity.hash)])
             if tx != .null {
                 guard tx["hash"]?.string?.lowercased() == activity.hash.lowercased(), let sender = tx["from"]?.string, Ethereum.validateAddress(sender),
@@ -18,14 +15,22 @@ public extension RPCClient {
                 if let text = activity.transaction?.sequence {
                     guard let nonce = tx["nonce"]?.string, try Ethereum.decodeQuantity(nonce) == BigUInt(text) else { throw WalletError.invalid(L("message.node_transaction_nonce_differs_from_the_local_record")) }
                 }
-                return TransactionObservation(.pending, detail: tx["blockHash"] == .null ? nil : L("message.the_node_reports_block_information_but_the_receipt_is_not"))
+                receipt = try await blockReceipt(hash: activity.hash, transaction: tx)
             }
-            if activity.phase == .queued, activity.transaction?.broadcastAttempts == 0 { return TransactionObservation(.queued) }
-            if let record = activity.transaction, let n = record.sequence, let nonce = BigUInt(n) {
-                let latest = try await quantity("eth_getTransactionCount", [.string(record.sender), .string("latest")])
-                if latest > nonce { return TransactionObservation(.nonceConsumed, detail: L("message.a_higher_nonce_alone_does_not_prove_success_refresh_every")) }
+            if receipt == .null {
+                if activity.transaction?.observation.blockHash != nil, [.confirmed, .failed, .cancelled, .confirming, .replaced].contains(activity.phase) {
+                    return TransactionObservation(.reorged, detail: L("message.a_previously_mined_receipt_is_unavailable_possibly_due_to_reorganization"))
+                }
+                if tx != .null {
+                    return TransactionObservation(.pending, detail: tx["blockHash"] == .null ? nil : L("message.the_node_reports_block_information_but_the_receipt_is_not"))
+                }
+                if activity.phase == .queued, activity.transaction?.broadcastAttempts == 0 { return TransactionObservation(.queued) }
+                if let record = activity.transaction, let n = record.sequence, let nonce = BigUInt(n) {
+                    let latest = try await quantity("eth_getTransactionCount", [.string(record.sender), .string("latest")])
+                    if latest > nonce { return TransactionObservation(.nonceConsumed, detail: L("message.a_higher_nonce_alone_does_not_prove_success_refresh_every")) }
+                }
+                return TransactionObservation(.notSeen, detail: L("message.one_node_not_finding_a_transaction_does_not_prove_other"))
             }
-            return TransactionObservation(.notSeen, detail: L("message.one_node_not_finding_a_transaction_does_not_prove_other"))
         }
         guard receipt["transactionHash"]?.string?.lowercased() == activity.hash.lowercased(), let status = receipt["status"]?.string,
               let height = receipt["blockNumber"]?.string, let hash = receipt["blockHash"]?.string,

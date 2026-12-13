@@ -20,6 +20,32 @@ struct EVMProbeReport: Codable {
     let results: [EVMProbeResult]
 }
 @MainActor enum EVMProbe {
+    // Both the EVM and DEX checks must use the same per-chain endpoint.
+    // A legacy bare URL is unambiguous only when a single chain is selected.
+    nonisolated static func rpcOverrides(_ args: [String], chainIDs: Set<UInt64>) throws -> [UInt64: String] {
+        var result: [UInt64: String] = [:]
+        for i in args.indices where args[i] == "--evm-rpc" {
+            guard args.indices.contains(i + 1) else { throw WalletError.invalid("Missing probe RPC") }
+            let value = args[i + 1]
+            let id: UInt64, endpoint: String
+            if value.hasPrefix("https://"), chainIDs.count == 1, let only = chainIDs.first {
+                id = only
+                endpoint = value
+            } else {
+                let pair = value.split(separator: "=", maxSplits: 1)
+                guard pair.count == 2, let chain = UInt64(pair[0]) else {
+                    throw WalletError.invalid("Use --evm-rpc CHAIN_ID=https://host for multi-network probes")
+                }
+                id = chain
+                endpoint = String(pair[1])
+            }
+            guard let url = URL(string: endpoint), result[id] == nil else { throw WalletError.invalid("Invalid or duplicate probe RPC") }
+            try PrivateRequest.validate(url)
+            result[id] = endpoint
+        }
+        return result
+    }
+
     static func run(gate: NetworkGate) async throws {
         let args = CommandLine.arguments
         var chains = Chain.defaults.filter { $0.isEVM && !$0.isTestnet && (args.contains("--evm-all") || $0.isMainstreamEVM) }
@@ -27,10 +53,9 @@ struct EVMProbeReport: Codable {
             let ids = Set(args[index + 1].split(separator: ",").compactMap { UInt64($0) })
             chains = Chain.defaults.filter { $0.isEVM && ids.contains($0.id) }
         }
-        for index in args.indices where args[index] == "--evm-rpc" && index + 1 < args.count {
-            let pair = args[index + 1].split(separator: "=", maxSplits: 1).map(String.init)
-            guard pair.count == 2, let id = UInt64(pair[0]), let url = URL(string: pair[1]), url.scheme == "https", url.user == nil, url.password == nil else { throw WalletError.invalid("Invalid probe RPC override") }
-            if let item = chains.firstIndex(where: { $0.id == id }) { chains[item].rpcURL = pair[1] }
+        let overrides = try rpcOverrides(args, chainIDs: Set(chains.map(\.id)))
+        for i in chains.indices {
+            if let url = overrides[chains[i].id] { chains[i].selectRPC(url) }
         }
         var results: [EVMProbeResult] = []
         await withTaskGroup(of: EVMProbeResult.self, returning: Void.self) { group in

@@ -64,7 +64,7 @@ public struct RPCClient: Sendable {
         self.transport = transport; self.chain = chain; self.isolation = isolation; self.noncePolicy = noncePolicy
     }
     public func call(_ method: String, params: [JSONValue]) async throws -> JSONValue {
-        let reads = ["eth_chainId", "eth_getCode", "eth_getBalance", "eth_getTransactionCount", "eth_gasPrice", "eth_estimateGas", "eth_maxPriorityFeePerGas", "eth_getBlockByNumber", "eth_getLogs", "eth_call", "eth_getTransactionReceipt", "eth_getTransactionByHash"]
+        let reads = ["eth_chainId", "eth_getCode", "eth_getBalance", "eth_getTransactionCount", "eth_gasPrice", "eth_estimateGas", "eth_maxPriorityFeePerGas", "eth_getBlockByNumber", "eth_getLogs", "eth_call", "eth_getTransactionReceipt", "eth_getTransactionByHash", "eth_getBlockReceipts"]
         guard reads.contains(method) || method == "eth_sendRawTransaction", let url = URL(string: chain.rpcURL) else { throw WalletError.invalid(L("message.rpc_method_or_endpoint_is_not_allowed")) }
         let id = UUID().uuidString
         let body = JSONValue.object(["jsonrpc": .string("2.0"), "id": .string(id), "method": .string(method), "params": .array(params)])
@@ -245,6 +245,63 @@ public struct RPCClient: Sendable {
         guard result.string?.lowercased() == localHash else { throw WalletError.invalid(L("message.the_node_returned_a_different_transaction_hash_check_on_chain")) }
         return localHash
     }
+    // Some nodes know the mined transaction but return null for its individual
+    // receipt. Only query that exact block on the same endpoint. The caller
+    // still verifies canonicality, confirmations, execution status and logs.
+    func historicalReceipt(hash: String, transaction: JSONValue? = nil) async throws -> JSONValue {
+        let direct = try await call("eth_getTransactionReceipt", params: [.string(hash)])
+        guard direct == .null else { return direct }
+        let tx: JSONValue
+        if let transaction { tx = transaction }
+        else { tx = try await call("eth_getTransactionByHash", params: [.string(hash)]) }
+        return try await blockReceipt(hash: hash, transaction: tx)
+    }
+
+    // Called only after a missing direct receipt. Reuse the transaction already
+    // fetched for sender and nonce checks instead of querying it twice.
+    func blockReceipt(hash: String, transaction tx: JSONValue) async throws -> JSONValue {
+        guard tx != .null, let height = tx["blockNumber"]?.string else { return .null }
+        guard tx["hash"]?.string?.lowercased() == hash.lowercased(),
+              let blockHash = tx["blockHash"]?.string, (try? Data(strictHex: blockHash).count) == 32,
+              let index = tx["transactionIndex"]?.string,
+              try Ethereum.decodeQuantity(height).bitWidth <= 64 else {
+            throw WalletError.invalid(L("message.the_node_returned_an_invalid_receipt"))
+        }
+        let position = try Ethereum.decodeQuantity(index)
+        let block: JSONValue
+        do {
+            let byHeight = try await call("eth_getBlockReceipts", params: [.string(height)])
+            if byHeight == .null {
+                try Task.checkCancellation()
+                block = try await call("eth_getBlockReceipts", params: [.string(blockHash)])
+            } else {
+                block = byHeight
+            }
+        } catch WalletError.rpcRejected(-32601) {
+            // Unsupported optional lookup. No receipt can be inferred.
+            return .null
+        }
+        let receipt: JSONValue
+        if block == .null {
+            // One last targeted lookup only for a known mined transaction.
+            // Do not retry errors, poll pending transactions, or change RPCs.
+            try Task.checkCancellation()
+            receipt = try await call("eth_getTransactionReceipt", params: [.string(hash)])
+            if receipt == .null { return .null }
+        } else {
+            guard case .array(let rows) = block, position < BigUInt(rows.count) else {
+                throw WalletError.invalid(L("message.the_node_returned_an_invalid_receipt"))
+            }
+            receipt = rows[Int(position)]
+        }
+        guard receipt["transactionHash"]?.string?.lowercased() == hash.lowercased(),
+              receipt["blockHash"]?.string?.lowercased() == blockHash.lowercased(),
+              receipt["transactionIndex"] == .string(index), receipt["blockNumber"] == .string(height) else {
+            throw WalletError.invalid(L("message.the_node_returned_an_invalid_receipt"))
+        }
+        return receipt
+    }
+
     public func receipt(hash: String) async throws -> String {
         let data = try Data(strictHex: hash)
         guard data.count == 32 else { throw WalletError.invalid(L("message.invalid_transaction_hash_d7e78dc9")) }

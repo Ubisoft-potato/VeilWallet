@@ -1,0 +1,210 @@
+{
+  "date": "2026-12-13",
+  "scope": "Developer acceptance. Public mainnet checks were read-only through Tor. Local fork transaction counts include approvals and setup transactions. No mainnet broadcasts.",
+  "publicNile": {
+    "result": "native-to-token-approve-token-to-native-solidified",
+    "solidifiedTransactions": 3,
+    "checkedTokenDebitAndFeeAdjustedTRXOutput": true
+  },
+  "localForkDEXTransactions": {
+    "curve-3pool-1": 5,
+    "curve-steth-1": 5,
+    "pancake-v2-1": 5,
+    "pancake-v2-56": 5,
+    "pancake-v3-1": 5,
+    "pancake-v3-56": 5,
+    "sushi-v2-1": 5,
+    "sushi-v2-56": 5,
+    "uniswap-v2-1": 5,
+    "uniswap-v2-56": 5,
+    "uniswap-v3-1": 5,
+    "uniswap-v3-56": 5,
+    "uniswap-v4-1": 6,
+    "uniswap-v4-56": 6
+  },
+  "localForkBridgeSourceTransactionsOnly": {
+    "allbridge-oft-eth": 3,
+    "stargate-usdt-bsc": 3,
+    "stargate-usdt-eth": 3
+  },
+  "localPoolDepositProofWithdrawalReplayPassed": [
+    "tornado-bnb-0.1",
+    "tornado-bnb-1",
+    "tornado-bnb-10",
+    "tornado-bnb-100",
+    "tornado-eth-0.1",
+    "tornado-eth-1",
+    "tornado-eth-10",
+    "tornado-eth-100"
+  ],
+  "publicTorQuoteOrVerifierChecks": {
+    "allbridge-oft-eth → allbridge-oft-tron": "quote-pass",
+    "allbridge-oft-tron → allbridge-oft-eth": "quote-pass",
+    "stargate-usdt-eth → stargate-usdt-bsc": "quote-pass",
+    "stargate-usdt-bsc → stargate-usdt-eth": "quote-pass",
+    "stargate-usdt-sepolia → stargate-usdt-bsc-testnet": "quote-pass",
+    "stargate-usdt-bsc-testnet → stargate-usdt-sepolia": "quote-pass",
+    "tornado-classic-1": "all-pool-getters-and-public-proof-pass",
+    "tornado-classic-56": "all-pool-getters-and-public-proof-pass"
+  },
+  "probeKey": {
+    "PASS": "Swap simulation, no broadcast",
+    "QUOTE": "Quote only",
+    "DEPLOYMENT": "Deployment only",
+    "UNAVAILABLE": "Did not complete this probe"
+  },
+  "publicTorDexProbes": {
+    "DEPLOYMENT": [
+      "balancer-v3-10",
+      "balancer-v3-100",
+      "balancer-v3-42161",
+      "balancer-v3-43114",
+      "balancer-v3-8453",
+      "pancake-v2-204",
+      "pancake-v3-204",
+      "sushi-v2-100",
+      "sushi-v2-1116",
+      "sushi-v2-250",
+      "sushi-v2-30",
+      "sushi-v2-314",
+      "sushi-v2-43111",
+      "sushi-v2-534352",
+      "sushi-v2-7000",
+      "sushi-v2-747474",
+      "uniswap-v2-11155111",
+      "uniswap-v3-11155111",
+      "uniswap-v3-7777777",
+      "uniswap-v4-11155111"
+    ],
+    "PASS": [
+      "aero-slipstream-8453",
+      "aero-slipstream-v2-8453",
+      "aero-slipstream-v3-8453",
+      "aerodrome-8453",
+      "curve-steth-1",
+      "lfj-lb-143",
+      "lfj-lb-43114",
+      "lfj-v1-43114",
+      "pancake-v2-1",
+      "pancake-v2-143",
+      "pancake-v2-42161",
+      "pancake-v2-56",
+      "pancake-v2-59144",
+      "pancake-v2-8453",
+      "pancake-v3-1",
+      "pancake-v3-143",
+      "pancake-v3-42161",
+      "pancake-v3-56",
+      "pancake-v3-59144",
+      "pancake-v3-8453",
+      "quick-algebra-137",
+      "quick-v2-137",
+      "quick-v2-8453",
+      "sushi-v2-1",
+      "sushi-v2-10",
+      "sushi-v2-137",
+      "sushi-v2-146",
+      "sushi-v2-42161",
+      "sushi-v2-42220",
+      "sushi-v2-43114",
+      "sushi-v2-56",
+      "sushi-v2-59144",
+      "sushi-v2-8453",
+      "tron-local-v2",
+      "tron-v2",
+      "uniswap-v2-1",
+      "uniswap-v2-10",
+      "uniswap-v2-137",
+      "uniswap-v2-42161",
+      "uniswap-v2-43114",
+      "uniswap-v2-56",
+      "uniswap-v2-8453",
+      "uniswap-v3-1",
+      "uniswap-v3-10",
+      "uniswap-v3-137",
+      "uniswap-v3-42161",
+      "uniswap-v3-43114",
+      "uniswap-v3-56",
+      "uniswap-v3-8453",
+      "uniswap-v4-1",
+      "uniswap-v4-42161",
+      "uniswap-v4-56",
+      "uniswap-v4-8453",
+      "velo-slipstream-10",
+      "velo-slipstream-v3-10",
+      "velodrome-10"
+    ],
+    "QUOTE": [
+      "curve-3pool-1",
+      "pancake-v2-324",
+      "pancake-v3-324",
+      "uniswap-v2-130"
+    ],
+    "UNAVAILABLE": [
+      "balancer-v3-1",
+      "lfj-lb-42161",
+      "sushi-v2-81457",
+      "tron-smart",
+      "uniswap-v3-81457"
+    ]
+  },
+  "publicTorTargetedRepeat": {
+    "PASS": [
+      "tron-local-v2",
+      "tron-v2"
+    ],
+    "UNAVAILABLE": [
+      "balancer-v3-1",
+      "lfj-lb-42161",
+      "sushi-v2-81457",
+      "tron-smart",
+      "uniswap-v3-81457"
+    ]
+  },
+  "blastExplicitPublicNodeRepeat": {
+    "UNAVAILABLE": [
+      "sushi-v2-81457",
+      "uniswap-v3-81457"
+    ]
+  },
+  "publicTestnetRecheck": {
+    "sepoliaSwaps": {
+      "canonicalReceipts": 10,
+      "newTransactions": 0,
+      "nativeOutputEvidence": {
+        "uniswap-v2-11155111": "canonical-router-recipient-and-wrapped-withdrawal-event",
+        "uniswap-v3-11155111": "canonical-router-recipient-and-wrapped-withdrawal-event",
+        "uniswap-v4-11155111": "recorded-live-balances-and-canonical-receipt"
+      }
+    },
+    "stargateSepoliaToBSCTestnet": {
+      "sourceReceiptAndGUIDObserved": true,
+      "destinationBalanceThresholdMet": true,
+      "destinationReceiptVerified": false,
+      "result": "unverified",
+      "resent": false,
+      "recipientScan": {
+        "firstBlock": 142110879,
+        "lastBlock": 148194529,
+        "pages": 122,
+        "qualifyingCreditFound": false,
+        "indexHTTPStatus": 403
+      }
+    }
+  },
+  "additionalTorChecks": {
+    "lfj-lb-42161": {
+      "0.001 ETH": "incomplete fill",
+      "0.00001 ETH": "incomplete fill"
+    },
+    "blastAdditionalNodes": [
+      "HTTP 400",
+      "transport 97",
+      "HTTP 404",
+      "transport 97"
+    ],
+    "tron-v2": "simulation passed",
+    "tron-local-v2": "simulation passed",
+    "tron-smart": "HTTP 403"
+  }
+}

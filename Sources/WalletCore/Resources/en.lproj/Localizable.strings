@@ -1699,6 +1699,7 @@
 "mnemonic.clipboard_empty" = "The clipboard does not contain text.";
 "mnemonic.resize_confirmation" = "Changing the word count will remove filled boxes at the end. Continue?";
 "mnemonic.resize_confirm" = "Change word count";
+"dex.balancer_vault_paused" = "The Balancer V3 Vault is paused on this network. All pools are unavailable. Wait for the protocol to resume or choose another exchange.";
 "dex.balancer_pool_paused" = "This Balancer pool is paused. Select an active pool; quoting and signing are blocked.";
 "bridge.testnet_delivery_unverified" = "Testnet route · End-to-end delivery is not yet verified. Source confirmation does not prove destination receipt.";
 

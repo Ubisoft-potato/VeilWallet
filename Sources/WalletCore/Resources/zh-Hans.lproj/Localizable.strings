@@ -1699,6 +1699,7 @@
 "mnemonic.clipboard_empty" = "剪贴板中没有文本。";
 "mnemonic.resize_confirmation" = "切换词数会移除末尾已填写的单词，是否继续？";
 "mnemonic.resize_confirm" = "切换词数";
+"dex.balancer_vault_paused" = "此网络的 Balancer V3 Vault 已暂停，所有池均无法交易。请等待协议恢复或选择其他交易所。";
 "dex.balancer_pool_paused" = "此 Balancer 池已暂停。请选择开放的池；当前池无法报价或签名。";
 "bridge.testnet_delivery_unverified" = "测试网路线 · 尚未通过端到端到账验收。源链确认不代表目标链已到账。";
 

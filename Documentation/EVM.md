@@ -34,6 +34,14 @@ OP/Mantle/Scroll additional fees get a 20% budget included in balance requiremen
 
 ETHW's earlier erroneous smartBCH testnet endpoint was corrected. Both share chain ID 10001, so ETHW additionally checks Ethereum's genesis hash. This remains node-dependent validation, not light-client proof.
 
+## Historical receipts
+
+Transaction refresh and bridge tracking can recover a missing individual
+receipt from the same RPC when it reports a mined transaction. The wallet
+checks the indexed receipt against the transaction hash, index, block hash
+and height before applying normal canonical-chain and confirmation checks.
+A missing result never establishes success. No signed transaction is resent.
+
 ## Validation and sources
 
 Tests cover network isolation, ERC20 encoding, oracle ABI/versions, fee increases, Mantle upgrade branches, Scroll lengths and wrong ETHW genesis. Historical Tor checks are in [VALIDATION.md](VALIDATION.md) and [EVM_RPC_REPORT.md](EVM_RPC_REPORT.md), not funded-transfer acceptance.
@@ -41,6 +49,14 @@ Tests cover network isolation, ERC20 encoding, oracle ABI/versions, fee increase
 ~~~bash
 ./Scripts/swift.sh test
 .build/out/Products/Debug/TorSmoke "$PWD/Vendor/Tor" --evm --evm-report "$PWD/.build/evm-report.json"
+~~~
+
+Both network and DEX probes accept the same chain-specific override.
+For example, the following invocation checks Ethereum and its Uniswap V3
+deployment against one endpoint over Tor.
+
+~~~bash
+.build/debug/TorSmoke "$PWD/Vendor/Tor" --evm-ids 1 --dex-ids uniswap-v3-1 --evm-rpc 1=https://ethereum-rpc.publicnode.com
 ~~~
 
 The tool queries public burn-address fixtures without opening the vault, logging addresses/balances or signing/broadcasting. --evm-all selects all mainnets; --evm-ids selects IDs; --evm-rpc ID=https://… temporarily overrides an endpoint under the same Tor rules.

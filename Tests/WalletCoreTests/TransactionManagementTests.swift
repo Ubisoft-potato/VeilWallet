@@ -21,6 +21,7 @@ private struct ManagementRPC: PrivateRequesting {
     var mode: EVMTransactionMode = .eip1559
     var receipt: JSONValue = .null
     var tx: JSONValue = .null
+    var blockReceipts: JSONValue?
     var wrongCanonical = false
     var delegated = false
     func execute(_ request: PrivateRequest) async throws -> Data {
@@ -32,6 +33,10 @@ private struct ManagementRPC: PrivateRequesting {
         case "eth_getTransactionCount": result = .string(Ethereum.quantity(params[1] == .string("latest") ? latest : pending))
         case "eth_getTransactionReceipt": result = receipt
         case "eth_getTransactionByHash": result = tx
+        case "eth_getBlockReceipts":
+            guard let blockReceipts else { throw WalletError.rpcRejected(-32601) }
+            #expect(params == [tx["blockNumber"]!] || params == [tx["blockHash"]!])
+            result = params == [tx["blockNumber"]!] ? .null : blockReceipts
         case "eth_getCode": result = .string(delegated ? "0xef01000000000000000000000000000000000000000000" : "0x")
         case "eth_getBalance": result = .string(Ethereum.quantity(BigUInt(10).power(25)))
         case "eth_gasPrice", "eth_maxPriorityFeePerGas": result = .string("0x1")
@@ -47,6 +52,40 @@ private struct ManagementRPC: PrivateRequesting {
 }
 struct TransactionManagementTests {
     let chain = Chain.defaults.first { $0.id == 1 }!
+    @Test func missingReceiptUsesMinedTransactionAndStillChecksCanonicality() async throws {
+        var (activity, _) = try managedFixture()
+        let block = "0x" + String(repeating: "aa", count: 32)
+        let tx: JSONValue = .object([
+            "hash": .string(activity.hash), "from": .string(activity.transaction!.sender), "nonce": .string("0x0"),
+            "blockNumber": .string("0x5"), "blockHash": .string(block), "transactionIndex": .string("0x1")
+        ])
+        func client(status: String = "0x1", wrongBlock: Bool = false, sender: String? = nil) -> RPCClient {
+            let receipt: JSONValue = .object([
+                "transactionHash": .string(activity.hash), "from": .string(sender ?? activity.transaction!.sender),
+                "blockNumber": .string("0x5"), "blockHash": .string(block), "transactionIndex": .string("0x1"),
+                "status": .string(status), "gasUsed": .string("0x5208"), "effectiveGasPrice": .string("0x64")
+            ])
+            let node = ManagementRPC(tx: tx, blockReceipts: .array([.object([:]), receipt]), wrongCanonical: wrongBlock)
+            return RPCClient(transport: node, chain: chain, isolation: "test")
+        }
+        let recovered = try await client().observe(activity: activity)
+        #expect(recovered.phase == .confirmed && recovered.executionFee == "2100000")
+        #expect(try await client(status: "0x0").observe(activity: activity).phase == .failed)
+        #expect(try await client(wrongBlock: true).observe(activity: activity).phase == .reorged)
+        await #expect(throws: WalletError.self) { try await client(sender: transactionRecipient).observe(activity: activity) }
+        let retry: JSONValue = .object([
+            "transactionHash": .string(activity.hash), "blockNumber": .string("0x5"),
+            "blockHash": .string(block), "transactionIndex": .string("0x1")
+        ])
+        let delayed = RPCClient(transport: ManagementRPC(receipt: retry, tx: tx, blockReceipts: .null), chain: chain, isolation: "test")
+        #expect(try await delayed.blockReceipt(hash: activity.hash, transaction: tx) == retry)
+        let unsupported = RPCClient(transport: ManagementRPC(tx: tx), chain: chain, isolation: "test")
+        #expect(try await unsupported.observe(activity: activity).phase == .pending)
+        activity.transaction?.observation = recovered
+        #expect(try await client().observe(activity: activity).phase == .confirmed)
+        #expect(try await unsupported.observe(activity: activity).phase == .reorged)
+    }
+
     @Test func refreshPrioritizesPendingGroupsOverNewerHistoryAndSkipsDiscarded() throws {
         let (pending, _) = try managedFixture()
         let (replacement, _) = try managedFixture(groupID: pending.id, action: .speedUp)

@@ -19,7 +19,7 @@ const methods = new Set([
   'eth_gasPrice', 'eth_maxPriorityFeePerGas', 'eth_feeHistory', 'eth_call',
   'eth_estimateGas', 'eth_getProof', 'net_version'
 ]);
-const endpoints = new Map([[1, 'https://eth.drpc.org'], [56, 'https://bsc-rpc.publicnode.com']]);
+const endpoints = new Map([[1, 'https://ethereum-rpc.publicnode.com'], [56, 'https://bsc-rpc.publicnode.com']]);
 
 function stop() {
   for (const child of children) child.kill('SIGTERM');
@@ -94,10 +94,19 @@ async function main() {
       const parsed = JSON.parse(body);
       const batch = Array.isArray(parsed) ? parsed : [parsed];
       if (batch.length === 0 || batch.length > 100 || batch.some(item => !methods.has(item.method))) throw new Error('Public RPC writes are prohibited');
+      // A successful chain ID probe alone does not establish historical state
+      // availability. Record only method names and numeric failure codes.
       const result = await forwarded(endpoints.get(id), agents.get(id), body);
+      const decoded = JSON.parse(result);
+      for (const item of Array.isArray(decoded) ? decoded : [decoded]) {
+        if (Number.isInteger(item?.error?.code)) {
+          console.error('Fork read failed', id, batch[0].method, item.error.code);
+        }
+      }
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(result);
     } catch (error) {
+      console.error(/^RPC HTTP status [0-9]{3}$/.test(error.message) ? error.message : 'Fork gateway read failed');
       response.writeHead(502, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ error: { code: -32000, message: error.message } }));
     }

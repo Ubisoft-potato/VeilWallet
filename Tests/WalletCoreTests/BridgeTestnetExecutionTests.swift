@@ -10,7 +10,104 @@ private struct PublicBridgePending: Codable {
     let destinationBalanceBefore: BigUInt
 }
 
+// Optional testnet index hint only. An indexer can never attest to delivery.
+private struct TestnetMessages: Decodable {
+    struct Message: Decodable {
+        struct Leg: Decodable {
+            struct Transaction: Decodable { let txHash: String? }
+            let tx: Transaction?
+        }
+        let guid: String
+        let source: Leg
+        let destination: Leg?
+    }
+    let data: [Message]
+
+    func candidate(sourceHash: String, guid: String) -> String? {
+        let matches = data.filter {
+            $0.source.tx?.txHash?.lowercased() == sourceHash.lowercased() && $0.guid.lowercased() == guid.lowercased()
+        }
+        guard matches.count == 1, let hash = matches.first?.destination?.tx?.txHash,
+              hash.hasPrefix("0x"), (try? Data(strictHex: hash).count) == 32 else { return nil }
+        return hash
+    }
+}
+
 @Suite(.serialized) struct BridgeTestnetExecutionTests {
+    @Test func indexHintsRequireOneMatchingSourceAndGUID() {
+        let source = "0x" + String(repeating: "01", count: 32)
+        let target = "0x" + String(repeating: "02", count: 32)
+        let guid = "0x" + String(repeating: "03", count: 32)
+        let row = TestnetMessages.Message(guid: guid, source: .init(tx: .init(txHash: source)), destination: .init(tx: .init(txHash: target)))
+        let index = TestnetMessages(data: [row])
+        #expect(index.candidate(sourceHash: source, guid: guid) == target)
+        #expect(index.candidate(sourceHash: target, guid: guid) == nil)
+        #expect(index.candidate(sourceHash: source, guid: source) == nil)
+        #expect(TestnetMessages(data: [row, row]).candidate(sourceHash: source, guid: guid) == nil)
+    }
+
+    // A credit locates a candidate receipt only. The bridge still requires
+    // matching OFT events on both chains and the original GUID.
+    private static func creditCandidate(remote: RPCClient, token: Token, recipient: String,
+                                        minimum: BigUInt, window: ClosedRange<BigUInt>) async throws -> String? {
+        let topic = BridgeClient.event("Transfer(address,address,uint256)")
+        let owner = try BridgeEndpoint.word(recipient, networkID: token.chainID).lowercased()
+        let logs = try await remote.call("eth_getLogs", params: [.object([
+            "address": .string(token.contract), "fromBlock": .string(Ethereum.quantity(window.lowerBound)),
+            "toBlock": .string(Ethereum.quantity(window.upperBound)),
+            "topics": .array([.string(topic), .null, .string(owner)])
+        ])])
+        guard case .array(let rows) = logs else { throw WalletError.invalid("Invalid transfer log response") }
+        var candidate: String?
+        for row in rows {
+            guard row["removed"] == .bool(false), row["address"]?.string?.lowercased() == token.contract.lowercased(),
+                  case .array(let topics) = row["topics"], topics.count == 3,
+                  topics[0].string?.lowercased() == topic, topics[2].string?.lowercased() == owner,
+                  let height = row["blockNumber"]?.string, window.contains(try Ethereum.decodeQuantity(height)),
+                  let value = row["data"]?.string, let bytes = try? Data(strictHex: value), bytes.count == 32,
+                  let hash = row["transactionHash"]?.string, (try? Data(strictHex: hash).count) == 32 else {
+                throw WalletError.invalid("Invalid destination transfer event")
+            }
+            guard BigUInt(bytes) >= minimum else { continue }
+            guard candidate == nil else { throw WalletError.invalid("Ambiguous test recipient credits") }
+            candidate = hash
+        }
+        return candidate
+    }
+
+    // Only for the dedicated recipient which has never spent this test token.
+    private static func logWindow(start: BigUInt, tip: BigUInt, reached: (BigUInt) async throws -> Bool) async throws -> ClosedRange<BigUInt>? {
+        guard tip >= start, tip.bitWidth <= 64 else { throw WalletError.invalid("Invalid destination height") }
+        var low = start, high = tip
+        if high - low >= 2_000 {
+            guard try await reached(high) else { return nil }
+            while high - low >= 2_000 {
+                let mid = (low + high) / 2
+                if try await reached(mid) { high = mid } else { low = mid + 1 }
+            }
+        }
+        return low...high
+    }
+
+    @Test(arguments: [0, 1, 1_999, 2_000, 3_456_789, 9_999_999])
+    func historicalSearchIncludesTheCreditingBlock(_ offset: Int) async throws {
+        let block = BigUInt(offset) + 100
+        let window = try await Self.logWindow(start: 100, tip: 10_000_099) { $0 >= block }
+        let range = try #require(window)
+        #expect(range.contains(block))
+        #expect(range.upperBound - range.lowerBound < 2_000)
+    }
+
+    @Test func missingCreditCannotImplyDelivery() async throws {
+        let absent = try await Self.logWindow(start: 100, tip: 2_100) { _ in false }
+        #expect(absent == nil)
+        let current = try await Self.logWindow(start: 100, tip: 2_099) { _ in
+            Issue.record("Recent transfers should not require historical state")
+            return false
+        }
+        #expect(current == 100...2_099)
+    }
+
     @MainActor
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VEIL_STARGATE_TESTNET"] == "1"))
     func officialSepoliaToBSCTestnetRouteAndOptionalDelivery() async throws {
@@ -20,8 +117,15 @@ private struct PublicBridgePending: Codable {
         let owner = try #require(funding["evm"])
         let source = try #require(BridgeCatalog.find("stargate-usdt-sepolia"))
         let destination = try #require(BridgeCatalog.find("stargate-usdt-bsc-testnet"))
-        let sourceChain = try #require(Chain.defaults.first { $0.id == source.networkID && $0.isTestnet })
-        let destinationChain = try #require(Chain.defaults.first { $0.id == destination.networkID && $0.isTestnet })
+        let recheck = ProcessInfo.processInfo.environment["VEIL_STARGATE_RECHECK"] == "1"
+        let original = try #require(Chain.defaults.first { $0.id == source.networkID && $0.isTestnet })
+        let sourceChain = try sepoliaAcceptanceChain(original, recheck: recheck)
+        var destinationChain = try #require(Chain.defaults.first { $0.id == destination.networkID && $0.isTestnet })
+        if recheck, let endpoint = ProcessInfo.processInfo.environment["VEIL_BSC_TESTNET_RECHECK_RPC"] {
+            let url = try #require(URL(string: endpoint))
+            try PrivateRequest.validate(url)
+            destinationChain.selectRPC(endpoint)
+        }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("veil-public-bridge-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let gate = NetworkGate()
@@ -38,26 +142,31 @@ private struct PublicBridgePending: Codable {
         let rpc = RPCClient(transport: transport, chain: sourceChain, isolation: "stargate-public-testnet")
         let remote = RPCClient(transport: transport, chain: destinationChain, isolation: "stargate-public-testnet-destination")
         let bridge = BridgeClient(transport: transport, chains: [sourceChain, destinationChain], isolation: "stargate-public-testnet")
-        try await rpc.verifyChain(); try await remote.verifyChain()
-        // Official pinned deployment artifacts identify these TokenMessaging
-        // contracts; the actual on-chain EIDs and peers must agree in both directions.
-        let messaging = "0xfB112f7FC5725de9F630abB23E4916d6fd7526d3"
-        let remoteMessaging = "0xe19525580913971d220dBa3BbD01eE2A0b1adc6F"
-        for (client, pool, endpointID) in [(rpc, source, source.endpointID), (remote, destination, destination.endpointID)] {
-            let endpoint = try await ContractABI.address(client.readContract(ContractInvocation(contract: pool.contract, signature: "endpoint()", arguments: [])))
-            try #require(try await ContractABI.uint(client.readContract(ContractInvocation(contract: endpoint, signature: "eid()", arguments: []))) == BigUInt(endpointID))
+        try await remote.verifyChain()
+        // A completed send can still be delivered when fresh quotes are offline.
+        // BridgeClient.status rechecks the source identity and canonical receipt.
+        if !recheck {
+            try await rpc.verifyChain()
+            // Official pinned deployment artifacts identify these TokenMessaging
+            // contracts; the actual on-chain EIDs and peers must agree in both directions.
+            let messaging = "0xfB112f7FC5725de9F630abB23E4916d6fd7526d3"
+            let remoteMessaging = "0xe19525580913971d220dBa3BbD01eE2A0b1adc6F"
+            for (client, pool, endpointID) in [(rpc, source, source.endpointID), (remote, destination, destination.endpointID)] {
+                let endpoint = try await ContractABI.address(client.readContract(ContractInvocation(contract: pool.contract, signature: "endpoint()", arguments: [])))
+                try #require(try await ContractABI.uint(client.readContract(ContractInvocation(contract: endpoint, signature: "eid()", arguments: []))) == BigUInt(endpointID))
+            }
+            let peer = try await rpc.readContract(ContractInvocation(contract: messaging, signature: "peers(uint32)", arguments: [String(destination.endpointID)]))
+            let reverse = try await remote.readContract(ContractInvocation(contract: remoteMessaging, signature: "peers(uint32)", arguments: [String(source.endpointID)]))
+            let expectedPeer = try Data(strictHex: BridgeEndpoint.word(remoteMessaging, networkID: destination.networkID))
+            let expectedReverse = try Data(strictHex: BridgeEndpoint.word(messaging, networkID: source.networkID))
+            try #require(peer == expectedPeer)
+            try #require(reverse == expectedReverse)
+            let quote = try await bridge.quote(sourceID: source.id, destinationID: destination.id, sender: owner, recipient: owner, amount: "0.1")
+            let preflight: [String: JSONValue] = ["source": .string(source.id), "destination": .string(destination.id), "nativeFeeWei": .string(String(quote.nativeFee)), "minimumDestination": .string(String(quote.minimumDestination)), "result": .string("official-eids-peers-and-quote-verified")]
+            try JSONEncoder().encode(preflight).write(to: base.appendingPathComponent("stargate-testnet-preflight.json"), options: .atomic)
+            print("Official Stargate testnet peers, EIDs and quote verified")
         }
-        let peer = try await rpc.readContract(ContractInvocation(contract: messaging, signature: "peers(uint32)", arguments: [String(destination.endpointID)]))
-        let reverse = try await remote.readContract(ContractInvocation(contract: remoteMessaging, signature: "peers(uint32)", arguments: [String(source.endpointID)]))
-        let expectedPeer = try Data(strictHex: BridgeEndpoint.word(remoteMessaging, networkID: destination.networkID))
-        let expectedReverse = try Data(strictHex: BridgeEndpoint.word(messaging, networkID: source.networkID))
-        try #require(peer == expectedPeer)
-        try #require(reverse == expectedReverse)
-        var quote = try await bridge.quote(sourceID: source.id, destinationID: destination.id, sender: owner, recipient: owner, amount: "0.1")
-        let preflight: [String: JSONValue] = ["source": .string(source.id), "destination": .string(destination.id), "nativeFeeWei": .string(String(quote.nativeFee)), "minimumDestination": .string(String(quote.minimumDestination)), "result": .string("official-eids-peers-and-quote-verified")]
-        try JSONEncoder().encode(preflight).write(to: base.appendingPathComponent("stargate-testnet-preflight.json"), options: .atomic)
-        print("Official Stargate testnet peers, EIDs and quote verified")
-        guard ProcessInfo.processInfo.environment["VEIL_STARGATE_TESTNET_EXECUTE"] == "1" else { return }
+        guard recheck || ProcessInfo.processInfo.environment["VEIL_STARGATE_TESTNET_EXECUTE"] == "1" else { return }
         let pendingURL = base.appendingPathComponent("stargate-testnet-pending.json")
         var pending: PublicBridgePending
         if FileManager.default.fileExists(atPath: pendingURL.path) {
@@ -65,6 +174,7 @@ private struct PublicBridgePending: Codable {
             try #require(pending.record.sourceID == source.id && pending.record.destinationID == destination.id)
             try #require(pending.record.sender.lowercased() == owner.lowercased() && pending.record.recipient.lowercased() == owner.lowercased())
         } else {
+            guard !recheck else { throw WalletError.invalid("No pending Stargate transfer to recheck") }
             let journalURL = base.appendingPathComponent("stargate-testnet-journal.json")
             try #require(!FileManager.default.fileExists(atPath: journalURL.path))
             let credentials = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: base.appendingPathComponent("test-wallets.json")))
@@ -99,7 +209,7 @@ private struct PublicBridgePending: Codable {
                     try JSONEncoder().encode(saved).write(to: pendingURL, options: .atomic)
                 }
                 try #require(try await rpc.broadcast(raw) == hash)
-                print("Stargate testnet broadcast: " + step + " " + hash)
+                print("Stargate testnet broadcast: " + step)
                 for _ in 0..<150 {
                     let observation = try await rpc.observe(activity: activity)
                     if observation.phase == .confirmed {
@@ -117,7 +227,7 @@ private struct PublicBridgePending: Codable {
                 let mint = try ContractInvocation(contract: token.contract, signature: "mint(address,uint256)", arguments: [owner, "10000000"])
                 _ = try await execute(rpc.prepareContract(sender: owner, invocation: mint), step: "test-token-mint")
             }
-            quote = try await bridge.quote(sourceID: source.id, destinationID: destination.id, sender: owner, recipient: owner, amount: "0.1")
+            var quote = try await bridge.quote(sourceID: source.id, destinationID: destination.id, sender: owner, recipient: owner, amount: "0.1")
             for _ in 0..<2 {
                 if try await !bridge.needsApproval(quote) { break }
                 guard case .evm(let approval) = try await bridge.prepareApproval(quote) else { throw WalletError.invalid("Expected Sepolia approval") }
@@ -132,7 +242,8 @@ private struct PublicBridgePending: Codable {
             let sourceBefore = try await rpc.balance(address: owner, token: token)
             let draft = PublicBridgePending(sourceHash: "", record: quote.record, destinationStart: height, destinationBalanceBefore: before)
             let hash = try await execute(preview, step: "source-send", bridgePending: draft)
-            try #require(sourceBefore - (try await rpc.balance(address: owner, token: token)) == quote.amount)
+            let sourceAfter = try await rpc.balance(address: owner, token: token)
+            try #require(sourceBefore == sourceAfter + quote.amount)
             pending = PublicBridgePending(sourceHash: hash, record: quote.record, destinationStart: height, destinationBalanceBefore: before)
         }
         let requestedWait = ProcessInfo.processInfo.environment["VEIL_STARGATE_WAIT_SECONDS"] ?? "900"
@@ -140,27 +251,147 @@ private struct PublicBridgePending: Codable {
         try #require(wait.isFinite && (1...900).contains(wait))
         let deadline = Date().addingTimeInterval(wait)
         var observedRecord = pending.record
+        let minimum = try #require(BigUInt(pending.record.minimumDestination))
+        let expected = pending.destinationBalanceBefore + minimum
+        // A dedicated, unspent test recipient lets us narrow old searches without
+        // requesting millions of blocks. Balance is only a hint. The receipt,
+        // source GUID, recipient and amount must still pass BridgeClient.status.
+        let start = try Ethereum.decodeQuantity(pending.destinationStart)
+        try #require(start.bitWidth <= 64)
+        if recheck {
+            let balance = try await remote.balance(address: owner, token: destination.token)
+            print(balance >= expected ? "Destination balance meets minimum, receipt still required" : "Destination balance below the required minimum")
+        }
+        // A prior diagnostic can direct the search even while the source RPC
+        // has a gap. Never carry over a verified state from a saved file.
+        observedRecord.invalidateDelivery()
+        let diagnostic = base.appendingPathComponent("stargate-message-diagnostic.json")
+        if recheck, let data = try? Data(contentsOf: diagnostic),
+           let hint = try? JSONDecoder().decode(JSONValue.self, from: data),
+           hint["sourceHash"]?.string?.lowercased() == pending.sourceHash.lowercased(),
+           let guid = hint["guid"]?.string, guid.hasPrefix("0x"), (try? Data(strictHex: guid).count) == 32 {
+            observedRecord.guid = guid.lowercased()
+        }
+        var sawSource = false
+        var candidateHash: String?
+        if recheck, ProcessInfo.processInfo.environment["VEIL_STARGATE_TESTNET_INDEX"] == "1",
+           let guid = observedRecord.guid, pending.sourceHash.hasPrefix("0x"),
+           (try? Data(strictHex: pending.sourceHash).count) == 32 {
+            let url = try #require(URL(string: "https://scan-testnet.layerzero-api.com/v1/messages/tx/" + pending.sourceHash))
+            let request = try PrivateRequest(url: url, isolation: "stargate-testnet-index")
+            do {
+                let messages = try JSONDecoder().decode(TestnetMessages.self, from: await transport.execute(request))
+                candidateHash = messages.candidate(sourceHash: pending.sourceHash, guid: guid)
+                print(candidateHash == nil ? "No unique destination candidate in testnet index" : "Testnet index candidate found. Checking both canonical receipts")
+            } catch is CancellationError { throw CancellationError() }
+            catch WalletError.http(let code) { print("Testnet index HTTP failure " + String(code)) }
+            catch WalletError.transport(let code) { print("Testnet index transport failure " + String(code)) }
+            catch is DecodingError { print("Testnet index response could not be decoded") }
+            catch { print("Testnet index unavailable. Continuing with RPC logs") }
+        }
+        // A test operator can resume a bounded scan at an explicit block.
+        // Never use this option to skip checks when executing a new transfer.
+        var cursor = start
+        if recheck, let raw = ProcessInfo.processInfo.environment["VEIL_STARGATE_SCAN_FROM"] {
+            guard let from = BigUInt(raw), from >= start, from.bitWidth <= 64 else {
+                throw WalletError.invalid("Expected a decimal block at or after the saved destination start")
+            }
+            cursor = from
+        }
+        let scanStart = cursor
+        var pages = 0
+        var pageSize: BigUInt = 50_000
+        var initialTip: BigUInt?
+        var triedArchive = false
+        let maxPages = 128
+        let searchCredits = recheck && ProcessInfo.processInfo.environment["VEIL_STARGATE_RECIPIENT_SCAN"] == "1"
         while Date() < deadline {
             if observedRecord.guid == nil {
                 observedRecord = try await bridge.status(record: observedRecord, sourceHash: pending.sourceHash).record
+                sawSource = observedRecord.guid != nil && observedRecord.verifiedSourceHash == pending.sourceHash
+                if sawSource { print("Stargate source receipt and GUID verified") }
             }
             if let guid = observedRecord.guid {
-                let logs = try await remote.call("eth_getLogs", params: [.object(["address": .string(destination.contract), "fromBlock": .string(pending.destinationStart), "toBlock": .string("latest"), "topics": .array([.string(BridgeClient.event("OFTReceived(bytes32,uint32,address,uint256)")), .string(guid)])])])
-                if case .array(let rows) = logs, let hash = rows.first?["transactionHash"]?.string {
+                if let hash = candidateHash {
                     let delivered = try await bridge.status(record: observedRecord, sourceHash: pending.sourceHash, destinationHash: hash)
-                    if delivered.record.destinationVerified == true {
+                    sawSource = delivered.record.verifiedSourceHash == pending.sourceHash
+                    if delivered.record.delivered(for: pending.sourceHash) {
                         let after = try await remote.balance(address: owner, token: destination.token)
-                        let minimum = try #require(BigUInt(pending.record.minimumDestination))
-                        try #require(after >= pending.destinationBalanceBefore + minimum)
+                        try #require(after >= expected)
                         let report: [String: JSONValue] = ["result": .string("public-testnet-source-and-destination-canonical-confirmed"), "sourceHash": .string(pending.sourceHash), "destinationHash": .string(hash), "guid": .string(guid), "destinationIncrease": .string(String(after - pending.destinationBalanceBefore)), "mainnetFundsUsed": .bool(false)]
                         try JSONEncoder().encode(report).write(to: base.appendingPathComponent("stargate-testnet-delivered.json"), options: .atomic)
-                        print("Stargate public testnet delivery verified: " + hash)
+                        print("Stargate public testnet delivery verified")
                         return
                     }
+                    try await Task.sleep(for: .seconds(5))
+                    continue
+                }
+                let tip: BigUInt
+                if let initialTip {
+                    tip = initialTip
+                } else {
+                    let head = try await remote.call("eth_getBlockByNumber", params: [.string("latest"), .bool(false)])
+                    tip = try Ethereum.decodeQuantity(try #require(head["number"]?.string))
+                    try #require(tip >= cursor && tip.bitWidth <= 64)
+                    if pages == 0 { print("Destination blocks left to check: " + String(tip - cursor + 1)) }
+                    if recheck && tip - start >= 2_000 { initialTip = tip }
+                }
+                guard pages < maxPages else { break }
+                var window = cursor...min(cursor + pageSize - 1, tip)
+                // Historical state can be pruned independently of indexed logs.
+                // Probe the balance once, then resume at the first unchecked
+                // block if the provider cannot supply that state.
+                if pages >= 20 && !triedArchive && tip - cursor >= 2_000 {
+                    triedArchive = true
+                    let token = try destination.token
+                    let data = "0x70a08231" + String(try BridgeEndpoint.word(owner, networkID: destination.networkID).dropFirst(2))
+                    do {
+                        if let hint = try await Self.logWindow(start: cursor, tip: tip, reached: { height in
+                            let balance = try await remote.quantity("eth_call", [
+                                .object(["to": .string(token.contract), "data": .string(data)]),
+                                .string(Ethereum.quantity(height))
+                            ])
+                            return balance >= expected
+                        }) { window = hint }
+                    } catch WalletError.rpcRejected(let code) where [-32000, -32001, -32603, 4444].contains(code) {
+                        print("Historical state unavailable. Continuing the bounded event scan")
+                    }
+                }
+                do {
+                    if searchCredits {
+                        candidateHash = try await Self.creditCandidate(remote: remote, token: destination.token,
+                                                                       recipient: owner, minimum: minimum, window: window)
+                    } else {
+                        candidateHash = try await BridgeClient.deliveryCandidate(rpc: remote, contract: observedRecord.destinationOFT, guid: guid, range: window)
+                    }
+                } catch WalletError.rpcRejected(let code) where window.upperBound - window.lowerBound >= 2_000 && [-32005, -32602, -32000, -32603].contains(code) {
+                    pageSize = max(2_000, pageSize / 2)
+                    continue
+                }
+                if candidateHash != nil {
+                    print("Destination candidate found, verifying both canonical receipts")
+                    continue
+                }
+                pages += 1
+                if window.lowerBound != cursor { continue }
+                if window.upperBound < tip {
+                    cursor = window.upperBound + 1
+                    continue
+                }
+                if initialTip != nil {
+                    cursor = tip + 1
+                    print("Historical event scan reached the selected chain head")
+                    break
                 }
             }
             try await Task.sleep(for: .seconds(5))
         }
+        if candidateHash == nil {
+            print("Checked destination event pages: " + String(pages))
+            if cursor > scanStart { print("Next unscanned destination block: " + String(cursor)) }
+            throw WalletError.invalid("No matching destination event found in the checked blocks")
+        }
+        guard sawSource else { throw WalletError.invalid("Source receipt unavailable or pending. No delivery inference or resend.") }
         throw WalletError.invalid("Destination delivery is still unverified; saved source hash will be reused without sending again")
     }
 }

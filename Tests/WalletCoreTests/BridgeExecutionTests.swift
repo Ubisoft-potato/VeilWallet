@@ -95,7 +95,7 @@ private struct BridgeForkTransport: PrivateRequesting {
         guard case .evm(let send) = try await bridge.prepareTransfer(quote) else { throw WalletError.invalid("Expected EVM source send") }
         let hash = try await execute(send)
         let after = try await rpc.balance(address: wallet.address, token: token)
-        try #require(before - after == quote.amount)
+        try #require(before == after + quote.amount)
         let status = try await bridge.status(record: quote.record, sourceHash: hash)
         try #require(status.record.guid != nil)
         try #require(status.record.destinationVerified == false)
