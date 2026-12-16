@@ -43,6 +43,7 @@ import BigInt
     @Published var checkingAssets: Set<String> = []
     var discoveryRun: UUID?
     var discoveryTask: Task<Void, Never>?
+    var balanceTimer: Task<Void, Error>?
     @Published var fetchingPrices = false
     @Published var priceRefreshError: String?
     var priceRun: UUID?
@@ -140,6 +141,7 @@ import BigInt
         walletID = nil; wallets = []; privacyNotes = []; balances = [:]; balancesUpdated = nil; local = .init(); transferDraft = nil
         notice = nil; error = nil; busy = false; sessionID = UUID().uuidString
         discoveryTask?.cancel(); discoveryTask = nil
+        balanceTimer?.cancel(); balanceTimer = nil
         discoveryRun = nil; discovering = false; checkingAssets = []; discoveryCompleted = 0; discoveryTotal = 0
         priceRun = nil; fetchingPrices = false; priceRefreshError = nil
         tor.stop()
@@ -156,7 +158,7 @@ import BigInt
     }
     func refresh() async {
         guard ready, canQueryBalance, let wallet, let account else { return }
-        if chain.family != .monero { await refreshPortfolio(selectedOnly: true); return }
+        if chain.family != .monero { await refreshPortfolio(.account); return }
         let operation = epoch, chain = chain
         busy = true; defer { if operation == epoch { busy = false } }
         do {

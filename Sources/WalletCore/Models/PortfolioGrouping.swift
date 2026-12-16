@@ -47,6 +47,19 @@ public struct PortfolioAssetGroup: Identifiable, Sendable {
     }
 }
 
+/// A display-only balance. Never round a holding up or turn a small positive amount into zero.
+public struct PortfolioBalanceText: Sendable {
+    public let compact: String
+    public let exact: String
+
+    public init(_ amount: BigUInt?, decimals: Int) {
+        guard let amount else { compact = "—"; exact = "—"; return }
+        exact = Ethereum.formatUnits(amount, decimals: decimals, precision: decimals)
+        let short = decimals > 6 ? Ethereum.formatUnits(amount, decimals: decimals, precision: 6) : exact
+        compact = amount > 0 && short == "0" ? "<0.000001" : short
+    }
+}
+
 public struct PortfolioAssetGroupSummary: Sendable {
     public let decimals: Int
     public let balance: BigUInt?
@@ -57,7 +70,8 @@ public struct PortfolioAssetGroupSummary: Sendable {
     public let maximumPrice: BigUInt?
     public let missingPrices: Int
     public let historicalPrices: Bool
-    public var displayBalance: String { balance.map { Ethereum.formatUnits($0, decimals: decimals, precision: decimals) } ?? "—" }
+    public var balanceText: PortfolioBalanceText { PortfolioBalanceText(balance, decimals: decimals) }
+    public var displayBalance: String { balanceText.compact }
     public init(group: PortfolioAssetGroup, balances: [AssetBalanceSnapshot], prices: [MarketPriceSnapshot], balanceMaxAge: TimeInterval, now: Date = Date()) {
         let records = Dictionary(balances.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let quotes = Dictionary(prices.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })

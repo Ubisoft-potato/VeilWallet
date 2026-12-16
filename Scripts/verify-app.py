@@ -16,6 +16,11 @@ def inspect(app):
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     if info.get('CFBundleIdentifier') != 'app.veilwallet.macos' or info.get('CFBundlePackageType') != 'APPL':
         problems.append(('Contents/Info.plist', 'unexpected application identity'))
+    if info.get('CFBundleIconFile') != 'AppIcon':
+        problems.append(('Contents/Info.plist', 'unexpected application icon reference'))
+    icon = app / 'Contents/Resources/AppIcon.icns'
+    if icon.is_symlink() or not icon.is_file() or icon.read_bytes() != (ROOT / 'Configuration/AppIcon.icns').read_bytes():
+        problems.append(('Contents/Resources/AppIcon.icns', 'missing or outdated application icon'))
     main = app / 'Contents/MacOS' / info['CFBundleExecutable']
     # Upstream signed runtimes/artifacts can contain their upstream build paths.
     # Never rewrite those pinned inputs. Our executable must not contain the

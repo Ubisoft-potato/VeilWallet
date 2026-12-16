@@ -2,29 +2,30 @@ import WalletCore
 import SwiftUI
 
 extension Color {
-    static let veilBackground = Color(red: 0.043, green: 0.047, blue: 0.063)
-    static let veilPanel = Color(red: 0.073, green: 0.078, blue: 0.098)
-    static let veilBorder = Color(red: 0.14, green: 0.145, blue: 0.18)
-    static let veilAccent = Color(red: 0.72, green: 0.67, blue: 1)
-    static let veilGreen = Color(red: 0.54, green: 0.88, blue: 0.70)
-    static let veilControl = Color(red: 0.095, green: 0.10, blue: 0.13)
-    static let veilPlaceholder = Color.white.opacity(0.56)
-    static let veilControlBorder = Color(red: 0.23, green: 0.23, blue: 0.29)
-    static let veilHover = Color(red: 0.125, green: 0.115, blue: 0.175)
-    static let veilPressed = Color(red: 0.19, green: 0.16, blue: 0.27)
-    static let veilSelection = Color(red: 0.135, green: 0.12, blue: 0.19)
-    static let veilSelectionHover = Color(red: 0.175, green: 0.15, blue: 0.245)
-    static let veilSelectionBorder = Color(red: 0.29, green: 0.25, blue: 0.43)
-    static let veilHoverBorder = Color(red: 0.38, green: 0.33, blue: 0.55)
-    static let veilFocus = Color(red: 0.81, green: 0.76, blue: 1)
+    static let veilBackground = Color(white: 0.128)
+    static let veilSidebar = Color(white: 0.09)
+    static let veilPanel = Color(white: 0.16)
+    static let veilBorder = Color(white: 0.226)
+    static let veilAccent = Color(white: 0.96)
+    static let veilGreen = Color(red: 0.38, green: 0.84, blue: 0.65)
+    static let veilControl = Color(white: 0.184)
+    static let veilPlaceholder = Color.white.opacity(0.55)
+    static let veilControlBorder = Color(white: 0.28)
+    static let veilHover = Color(white: 0.215)
+    static let veilPressed = Color(white: 0.276)
+    static let veilSelection = Color(white: 0.235)
+    static let veilSelectionHover = Color(white: 0.26)
+    static let veilSelectionBorder = Color(white: 0.32)
+    static let veilHoverBorder = Color(white: 0.385)
+    static let veilFocus = Color(white: 0.76)
 }
+
 struct Panel<Content: View>: View {
     var padding: CGFloat = 24
     @ViewBuilder var content: Content
     var body: some View {
         content.padding(padding).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.veilPanel, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.veilBorder).allowsHitTesting(false))
     }
 }
 struct Pill: View {
@@ -51,7 +52,7 @@ struct PrimaryButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     var bodyColor: Color = .veilAccent
     func makeBody(configuration: Configuration) -> some View {
-        ButtonSurface(kind: .primary, pressed: configuration.isPressed, cornerRadius: 11, primaryColor: bodyColor) {
+        ButtonSurface(kind: .primary, pressed: configuration.isPressed, cornerRadius: 22, primaryColor: bodyColor) {
             configuration.label.font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(enabled ? Color.veilBackground : Color.white.opacity(0.62)).padding(.horizontal, 20).padding(.vertical, 12).frame(minHeight: 44)
         }
@@ -72,9 +73,10 @@ struct RowButtonStyle: ButtonStyle {
 /// Opening a menu accents its outline without tinting the whole field.
 struct ChoiceFieldStyle: ButtonStyle {
     let expanded: Bool
+    var toolbar = false
 
     func makeBody(configuration: Configuration) -> some View {
-        ButtonSurface(kind: .field, pressed: configuration.isPressed, selected: expanded, filled: true, cornerRadius: 10) {
+        ButtonSurface(kind: toolbar ? .row : .field, pressed: configuration.isPressed, selected: expanded, filled: !toolbar, cornerRadius: 13) {
             configuration.label
         }
     }
@@ -124,7 +126,7 @@ struct WalletToggleStyle: ToggleStyle {
 
 struct SecondaryButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        ButtonSurface(kind: .secondary, pressed: configuration.isPressed, cornerRadius: 10) {
+        ButtonSurface(kind: .secondary, pressed: configuration.isPressed, cornerRadius: 20) {
             configuration.label.font(.system(size: 12, weight: .medium))
                 .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 40)
         }
@@ -149,19 +151,30 @@ private struct ButtonSurface<Content: View>: View {
     @ViewState private var hovered = false
     private var highlighted: Bool { hovered && isEnabled }
     private var showsFocus: Bool { isFocused && kind != .option && kind != .field }
-    private var hoverAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: hovered ? 0.18 : 0.24) }
+    private var hoverAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: hovered ? 0.12 : 0.16) }
     var body: some View {
         content
             .background {
-                RoundedRectangle(cornerRadius: cornerRadius).fill(fillColor)
-                    .overlay(RoundedRectangle(cornerRadius: cornerRadius).fill(Color.black.opacity(kind == .primary && isEnabled ? (pressed ? 0.18 : (highlighted ? 0.06 : 0)) : 0)))
+                Group {
+                    if kind == .primary || kind == .secondary {
+                        Capsule().fill(borderColor)
+                            .overlay(Capsule().fill(fillColor).padding(showsFocus ? 2 : (kind == .primary ? 0 : 1)))
+                            .overlay(Capsule().fill(Color.black.opacity(kind == .primary && isEnabled ? (pressed ? 0.18 : (highlighted ? 0.06 : 0)) : 0)))
+                    } else {
+                        RoundedRectangle(cornerRadius: cornerRadius).fill(fillColor)
+                    }
+                }
                     .animation(hoverAnimation, value: hovered)
                     .animation(reduceMotion || kind == .option ? nil : .easeInOut(duration: 0.18), value: selected)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: pressed)
                     .allowsHitTesting(false)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(borderColor, lineWidth: showsFocus ? 2 : 1)
+                Group {
+                    if kind != .primary && kind != .secondary {
+                        RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(borderColor, lineWidth: showsFocus ? 2 : 1)
+                    }
+                }
                     .animation(hoverAnimation, value: hovered)
                     .animation(reduceMotion || kind == .option ? nil : .easeInOut(duration: 0.18), value: selected)
                     .allowsHitTesting(false)
@@ -189,7 +202,7 @@ private struct ButtonSurface<Content: View>: View {
         if kind == .option { return .clear }
         if kind == .field && (selected || isFocused) { return .veilAccent.opacity(0.72) }
         if showsFocus { return .veilFocus }
-        if kind == .primary { return isEnabled ? .clear : .veilControlBorder }
+        if kind == .primary || kind == .row { return .clear }
         if highlighted { return .veilHoverBorder }
         if selected { return .veilSelectionBorder }
         return kind == .secondary || filled ? .veilControlBorder : .clear
@@ -231,7 +244,7 @@ struct IconButton: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary).frame(width: 40, height: 40).contentShape(Rectangle())
-        }.buttonStyle(RowButtonStyle(filled: true, cornerRadius: 10))
+        }.buttonStyle(RowButtonStyle(cornerRadius: 20))
             .accessibilityLabel(title).help(title)
     }
 }
@@ -240,18 +253,25 @@ struct SidebarRow: View {
     let title: String
     let symbol: String
     let selected: Bool
+    var collapsed = false
+    var hint: String?
     let action: () -> Void
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: symbol).font(.system(size: 16, weight: selected ? .semibold : .regular)).frame(width: 24)
-                Text(title).font(.system(size: 13, weight: selected ? .semibold : .medium))
-                Spacer(minLength: 8)
-                RoundedRectangle(cornerRadius: 2).fill(selected ? Color.veilAccent : .clear).frame(width: 3, height: 18)
-            }.foregroundStyle(selected ? Color.veilAccent : Color.primary.opacity(0.72))
-                .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
-        }.buttonStyle(RowButtonStyle(selected: selected))
+                Image(systemName: symbol).font(.system(size: 16)).frame(width: 22)
+                if !collapsed {
+                    Text(title).font(.system(size: 14, weight: selected ? .medium : .regular)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let hint { Text(hint).font(.system(size: 12)).foregroundStyle(.secondary) }
+                }
+            }.foregroundStyle(Color.primary.opacity(selected ? 1 : 0.89))
+                .padding(.horizontal, collapsed ? 0 : 12)
+                .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
+        }.buttonStyle(RowButtonStyle(selected: selected, cornerRadius: 12))
             .i18nLabel("sidebar." + symbol, title)
+            .accessibilityLabel(title)
             .accessibilityValue(selected ? L("message.current_page") : "")
             .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
@@ -285,7 +305,6 @@ struct WalletDisclosureStyle: DisclosureGroupStyle {
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.veilBackground.opacity(0.38), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.veilBorder).allowsHitTesting(false))
     }
 }
 struct SectionTitle: View {
@@ -294,8 +313,8 @@ struct SectionTitle: View {
     let subtitle: String
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(eyebrow).font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(2.5).foregroundStyle(Color.veilAccent)
-            Text(title).font(.system(size: 30, weight: .semibold))
+            Text(title).font(.system(size: 26, weight: .semibold)).tracking(-0.4)
+                .accessibilityHint(eyebrow)
             Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary).lineSpacing(4)
         }
     }

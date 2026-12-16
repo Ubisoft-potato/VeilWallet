@@ -6,8 +6,10 @@ struct LanguagePreferenceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 12) {
             HStack {
-                Label(L("settings.language.title"), systemImage: "globe")
-                Spacer()
+                if !compact {
+                    Label(L("settings.language.title"), systemImage: "globe")
+                    Spacer()
+                }
                 WalletSegments(title: L("settings.language.title"),
                                selection: Binding(get: { WalletLanguage.current }, set: { WalletLanguage.select($0) }),
                                options: WalletLanguage.allCases.map { ($0, $0.name) },
@@ -15,8 +17,10 @@ struct LanguagePreferenceView: View {
                     .frame(width: compact ? 200 : 240)
                     .interactionFrame("language.control")
             }
-            Text(L("settings.language.live_notice"))
-                .font(.system(size: compact ? 10 : 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !compact {
+                Text(L("settings.language.live_notice"))
+                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

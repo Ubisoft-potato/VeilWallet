@@ -610,6 +610,21 @@ private struct InteractionFrames: PreferenceKey {
         try click(try frame("navigation." + Route.assets.id, in: navigation), fraction: 0.82, host: host)
         try require(model.route == .assets, L("message.navigation_remains_usable_during_background_work"))
         model.busy = false; checks.append("sidebar remains usable during background work")
+        try click(try frame("sidebar.toggle", in: navigation), host: host)
+        settle(host)
+        let compact = try frame("navigation.activity", in: navigation)
+        try require(compact.width >= 44 && compact.width <= 60, "workspace.compact")
+        try click(compact, host: host)
+        try require(model.route == .activity, "workspace.compactNavigate")
+        try click(try frame("sidebar.toggle", in: navigation), host: host)
+        settle(host)
+        try require(try frame("navigation.activity", in: navigation).width >= 200 && model.route == .activity, "workspace.restore")
+        try checkBalanceSelection(model)
+        checks.append("one-asset refresh excludes siblings, old providers and other wallets")
+        try checkSearchMenus()
+        checks.append("arrow and return select the correct network and same-symbol token")
+        try checkWorkspaceSearch(model)
+        checks.append("collapsible sidebar and local navigation across pages, actions, networks and wallets")
         let state = Fixture(), geometry = Geometry()
         let (controlsWindow, controlsHost) = makeHost(Controls(state: state), size: NSSize(width: 360, height: 600), geometry: geometry)
         defer { controlsWindow.orderOut(nil) }
@@ -658,6 +673,118 @@ private struct InteractionFrames: PreferenceKey {
         let report: [String: Any] = ["version": "0.10.1", "networkStarted": false, "vaultOpened": false, "nativePointerEvents": true, "checks": checks, "passed": true]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: destination, options: .atomic)
     }
+    private static func checkBalanceSelection(_ model: AppModel) throws {
+        let account = model.balanceJobs(for: .account)
+        guard let token = account.first(where: { $0.token != nil }) else { throw WalletError.invalid("assets.missingToken") }
+        try require(account.first?.token == nil && model.balanceJobs(for: .asset(token)) == [token], "assets.single")
+        var changed = token.chain
+        changed.selectRPC("https://fixture.invalid")
+        let stale = AssetQuery(walletID: token.walletID, chain: changed, account: token.account, token: token.token)
+        let other = AssetQuery(walletID: UUID(), chain: token.chain, account: token.account, token: token.token)
+        try require(stale.id == token.id && model.balanceJobs(for: .asset(stale)).isEmpty, "assets.changedProvider")
+        try require(model.balanceJobs(for: .asset(other)).isEmpty, "assets.changedWallet")
+        try require(model.balanceJobs(for: .failed(network: token.chain.id)).isEmpty, "assets.noFailed")
+        let original = model.local
+        defer { model.local = original }
+        var failed = AssetBalanceSnapshot(query: token, balance: nil, error: L("balance.throttled"))
+        failed.scheduleRetry(.rateLimited(120), previous: nil)
+        model.local.assetBalances = [failed]
+        try require(model.balanceRetryDates[token.chain.id] == failed.retryAt && failed.retryAt != nil, "assets.retryDate")
+        try require(!model.balanceJobs(for: .automatic, now: failed.attemptedAt.addingTimeInterval(119)).contains(token), "assets.wait")
+        try require(model.balanceJobs(for: .automatic, now: failed.attemptedAt.addingTimeInterval(120)).contains(token), "assets.due")
+        try require(model.balanceJobs(for: .failed(network: token.chain.id)) == [token], "assets.retryOne")
+        var preferences = model.preferences
+        preferences.autoRefreshAssets = false
+        model.local.preferences = preferences
+        try require(model.balanceRetryDates.isEmpty, "assets.retryDisabled")
+    }
+
+    private static func selectNextResult(_ window: NSWindow, host: NSView) throws {
+        func press(_ key: String, _ code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code) else {
+                throw WalletError.invalid("workspace.keyEvent")
+            }
+            window.sendEvent(event)
+            settle(host)
+        }
+        try press("\u{F701}", 125, modifiers: [.numericPad, .function])
+        try press("\r", 36)
+    }
+
+    private static func checkSearchMenus() throws {
+        let model = AppModel(previewMode: true), networkFrames = Geometry()
+        let networks = model.compatibleChains
+        guard networks.count > 1, model.tokens.count >= 2 else { throw WalletError.invalid("search.fixtures") }
+        let symbol = model.tokens[0].symbol
+        let tokens = model.tokens.prefix(2).map {
+            WalletChoice(id: $0.id, title: symbol, detail: $0.contract, asset: $0)
+        }
+        var picked: String?
+        let choices = WalletChoiceList(title: L("message.receive_asset"), selection: tokens[0].id, options: tokens, assetChain: model.chain) { picked = $0 }
+        let optionFrames = Geometry()
+        let (options, list) = makeHost(choices, size: NSSize(width: 356, height: 198), geometry: optionFrames)
+        defer { options.orderOut(nil) }
+        try click(try frame("choice.search", in: optionFrames), host: list)
+        try selectNextResult(options, host: list)
+        try require(picked == tokens[1].id, "search.sameSymbol")
+        model.chainID = networks[0].id
+        var selected = false
+        let view = NetworkSearchView { selected = true }.environmentObject(model)
+        let (window, host) = makeHost(view, size: NSSize(width: 420, height: 590), geometry: networkFrames)
+        defer { window.orderOut(nil) }
+        try click(try frame("network.search", in: networkFrames), host: host)
+        try selectNextResult(window, host: host)
+        try require(selected && model.chainID == networks[1].id, "search.network")
+        try require(!model.gate.isReady && model.sheet == nil, "search.offline")
+    }
+
+    private static func checkWorkspaceSearch(_ model: AppModel) throws {
+        let geometry = Geometry()
+        var selected: WorkspaceDestination?
+        let view = WorkspaceSearch { selected = $0 }.environmentObject(model)
+        let (window, host) = makeHost(view, size: NSSize(width: 600, height: 510), geometry: geometry)
+        defer { window.orderOut(nil) }
+        try click(try frame("quick.search", in: geometry), host: host)
+        try require(window.firstResponder is NSTextView, "workspace.searchFocus")
+        try selectNextResult(window, host: host)
+        try require(selected?.id == "page." + Route.allCases[1].id, "workspace.keyboard." + (selected?.id ?? "noSelection"))
+        selected = nil
+        try click(try frame("quick.search", in: geometry), host: host)
+        guard let input = window.firstResponder as? NSTextView else { throw WalletError.invalid("workspace.keyboardFocus") }
+        input.insertText(Route.settings.title, replacementRange: NSRange(location: NSNotFound, length: 0))
+        settle(host)
+        try click(try frame("quick.page.settings", in: geometry), host: host)
+        try require(selected?.id == "page.settings" && model.route == .activity, "workspace.searchResult")
+        selected?.open(in: model)
+        try require(model.route == .settings && model.sheet == nil, "workspace.openPage")
+        let actions = WorkspaceDestination.results("", model: model)
+        try require(!actions.contains { $0.id == "action.send" }, "workspace.watchOnly")
+        guard let receive = actions.first(where: { $0.id == "action.receive" }), let wallet = model.wallet else {
+            throw WalletError.invalid("workspace.receive")
+        }
+        let walletResults = WorkspaceDestination.results(wallet.name, model: model)
+        try require(walletResults.contains { $0.id == "wallet." + wallet.id.uuidString }, "workspace.findWallet")
+        let chainID = model.chainID
+        guard let other = model.compatibleChains.first(where: { $0.id != chainID }),
+              let match = WorkspaceDestination.results(other.name, model: model).first(where: { $0.id == "network." + String(other.id) }) else {
+            throw WalletError.invalid("workspace.findNetwork")
+        }
+        model.busy = true
+        match.open(in: model)
+        try require(model.chainID == chainID, "workspace.busyNetwork")
+        model.busy = false
+        match.open(in: model)
+        settle(host)
+        try require(model.chainID == other.id && model.route == .assets, "workspace.openNetwork")
+        receive.open(in: model)
+        try require(model.sheet == nil, "workspace.changedAccount")
+        model.unlocked = false
+        selected?.open(in: model)
+        try require(model.route == .assets && model.sheet == nil, "workspace.locked")
+    }
+
     private final class CoinFixture: ObservableObject {
         @Published var selection: Set<UnspentOutput>?
         @Published var inventory: BitcoinCoins?

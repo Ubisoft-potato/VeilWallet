@@ -5,15 +5,23 @@ import WalletCore
 struct InputSurface: ViewModifier {
     let focused: Bool
     var invalid = false
+    var search = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var hovering = false
 
     func body(content: Content) -> some View {
         let border: Color = invalid ? .orange : enabled && focused ? .veilFocus : enabled && hovering ? .veilHoverBorder : .veilControlBorder
-        content.background(Color.veilControl, in: RoundedRectangle(cornerRadius: 10))
+        content.background {
+            Group {
+                if search { Capsule().fill(border).overlay(Capsule().fill(Color.veilControl).padding(1)) }
+                else { RoundedRectangle(cornerRadius: 13).fill(Color.veilControl) }
+            }.allowsHitTesting(false)
+        }
             .overlay {
-                RoundedRectangle(cornerRadius: 10).strokeBorder(border, lineWidth: focused ? 1.5 : 1)
+                Group {
+                    if !search { RoundedRectangle(cornerRadius: 13).strokeBorder(border) }
+                }
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: border)
                     .allowsHitTesting(false)
             }
@@ -101,26 +109,106 @@ struct ListSearch: View {
     }
 }
 
+struct SearchCommands {
+    let move: (Int) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+}
+
+/// In a focused macOS text editor arrows are editing commands, so an outer
+/// SwiftUI key handler does not see them. Keep routing local to this field.
+private struct MenuSearchEditor: NSViewRepresentable {
+    let prompt: String
+    @Binding var text: String
+    @Binding var focused: Bool
+    let commands: SearchCommands
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.font = .systemFont(ofSize: 13)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.delegate = context.coordinator
+        return field
+    }
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        field.isEnabled = context.environment.isEnabled
+        if field.placeholderAttributedString?.string != prompt {
+            field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [
+                .foregroundColor: NSColor(Color.veilPlaceholder)
+            ])
+            field.setAccessibilityLabel(prompt)
+        }
+        let editor = field.currentEditor() as? NSTextView
+        if editor?.hasMarkedText() != true, field.stringValue != text { field.stringValue = text }
+        if focused && field.isEnabled && editor == nil {
+            DispatchQueue.main.async { [weak field, weak coordinator = context.coordinator] in
+                guard let field, field.isEnabled, coordinator?.parent.focused == true, field.currentEditor() == nil else { return }
+                field.window?.makeFirstResponder(field)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: MenuSearchEditor
+        init(_ parent: MenuSearchEditor) { self.parent = parent }
+        func controlTextDidBeginEditing(_ notification: Notification) { parent.focused = true }
+        func controlTextDidEndEditing(_ notification: Notification) { parent.focused = false }
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
+            switch NSStringFromSelector(command) {
+            case "moveUp:": parent.commands.move(-1)
+            case "moveDown:": parent.commands.move(1)
+            case "insertNewline:": parent.commands.submit()
+            case "cancelOperation:": parent.commands.cancel()
+            default: return false
+            }
+            return true
+        }
+    }
+}
+
 struct WalletSearch: View {
     let prompt: String
     @Binding var text: String
-    var autoFocus = false
+    var commands: SearchCommands?
     @Environment(\.isEnabled) private var enabled
-    @FocusState private var focused: Bool
+    @FocusState private var fieldFocused: Bool
+    @ViewState private var menuFocused = false
+    private var focused: Bool { commands == nil ? fieldFocused : menuFocused }
+
+    private func focus() {
+        guard enabled else { return }
+        if commands == nil { fieldFocused = true } else { menuFocused = true }
+    }
+
     var body: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass").foregroundStyle(focused ? Color.veilAccent : .secondary)
-            TextField(prompt, text: $text, prompt: Text(prompt).foregroundColor(.veilPlaceholder))
-                .textFieldStyle(.plain).focused($focused)
+            if let commands {
+                MenuSearchEditor(prompt: prompt, text: $text, focused: $menuFocused, commands: commands)
+                    .onAppear { focus() }
+            } else {
+                TextField(prompt, text: $text, prompt: Text(prompt).foregroundColor(.veilPlaceholder))
+                    .textFieldStyle(.plain).focused($fieldFocused)
+            }
             if !text.isEmpty {
-                Button { text = ""; focused = true } label: {
+                Button { text = ""; focus() } label: {
                     Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24).contentShape(Rectangle())
                 }.buttonStyle(RowButtonStyle(cornerRadius: 6)).foregroundStyle(.secondary).accessibilityLabel(L("input.clear"))
             }
         }.font(.system(size: 13)).padding(.horizontal, 12).frame(height: 40)
-            .contentShape(Rectangle()).onTapGesture { if enabled { focused = true } }
-            .modifier(InputSurface(focused: focused))
-            .onAppear { if enabled && autoFocus { focused = true } }
+            .contentShape(Rectangle()).onTapGesture { focus() }
+            .modifier(InputSurface(focused: focused, search: true))
     }
 }
 
@@ -192,6 +280,7 @@ struct WalletChoiceField: View {
     let options: [WalletChoice]
     var assetChain: Chain?
     var showTitle = true
+    var toolbar = false
     @Environment(\.isEnabled) private var enabled
     @ViewState private var showing = false
     private var chosen: WalletChoice? { options.first { $0.id == selection } }
@@ -204,18 +293,18 @@ struct WalletChoiceField: View {
                         AssetLogo(chain: chain, token: chosen.asset, size: 27, nativeAsset: true, showNetworkBadge: false)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(chosen?.title ?? title).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                        Text(chosen?.title ?? title).font(.system(size: toolbar ? 17 : 13, weight: toolbar ? .semibold : .medium)).lineLimit(1).truncationMode(.middle)
                         if let chosen, !chosen.detail.isEmpty {
                             Text(chosen.detail).font(.system(size: 10, design: .monospaced))
                                 .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                         }
                     }
-                    Spacer(minLength: 0)
+                    if !toolbar { Spacer(minLength: 0) }
                     Image(systemName: showing ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(showing ? Color.veilAccent : .secondary)
                 }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: assetChain == nil ? 40 : 48)
                     .contentShape(Rectangle())
-            }.buttonStyle(ChoiceFieldStyle(expanded: showing))
+            }.buttonStyle(ChoiceFieldStyle(expanded: showing, toolbar: toolbar))
                 .accessibilityLabel(title).accessibilityValue(chosen?.title ?? "")
                 .help(chosen.map { $0.detail.isEmpty ? $0.title : $0.detail } ?? title)
                 .disabled(options.isEmpty)
@@ -264,12 +353,20 @@ struct WalletChoiceList: View {
         let current = rows.first { $0.id == cursor }?.id
         let active = focusedOption ?? current ?? (term.isEmpty && rows.contains { $0.id == selection } ? selection : rows.first?.id)
         let outlined = focusedOption ?? current ?? (term.isEmpty ? nil : rows.first?.id)
+        let move: (Int) -> Void = { step in
+            guard !rows.isEmpty else { return }
+            let index = rows.firstIndex { $0.id == active } ?? 0
+            let next = rows[min(rows.count - 1, max(0, index + step))].id
+            if focusedOption != nil { focusedOption = next }
+            cursor = next
+        }
         VStack(alignment: .leading, spacing: 10) {
             if searchable {
                 WalletSearch(prompt: assetChain == nil ? L("input.filter", title) : L("message.search_tokens_or_contracts"),
-                             text: $search, autoFocus: true)
+                             text: $search, commands: SearchCommands(move: move, submit: {
+                                if let active, rows.contains(where: { $0.id == active }) { finish(active) }
+                             }, cancel: { finish(nil) }))
                     .interactionFrame("choice.search")
-                    .onSubmit { if let active, rows.contains(where: { $0.id == active }) { finish(active) } }
             } else { Text(title).font(.caption).foregroundStyle(.secondary) }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -324,10 +421,7 @@ struct WalletChoiceList: View {
             .onExitCommand { finish(nil) }
             .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                 guard !rows.isEmpty else { return .ignored }
-                let index = rows.firstIndex { $0.id == active } ?? 0
-                let next = rows[min(rows.count - 1, max(0, index + (key.key == .upArrow ? -1 : 1)))].id
-                if focusedOption != nil { focusedOption = next }
-                cursor = next
+                move(key.key == .upArrow ? -1 : 1)
                 return .handled
             }
     }

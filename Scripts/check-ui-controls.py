@@ -8,7 +8,8 @@ rules = [
     (r"\b(?:Picker|Menu|NSPopUpButton|NSComboBox)\s*[(\{]", set()),
     (r"\b(?:TextEditor|SecureField)\s*\(", {"WalletChoice.swift"}),
     (r"\bTextField\s*\(", {"WalletChoice.swift", "TradeControls.swift"}),
-    (r"\b(?:NSTextField|NSSecureTextField)\s*\(", {"MnemonicInputGrid.swift"}),
+    (r"\bNSTextField\s*\(", {"MnemonicInputGrid.swift", "WalletChoice.swift"}),
+    (r"\bNSSecureTextField\s*\(", {"MnemonicInputGrid.swift"}),
     (r"\.(?:buttonStyle|textFieldStyle)\(\.(?:borderedProminent|bordered|roundedBorder)\)", set()),
     (r"\.(?:toggleStyle|pickerStyle|menuStyle)\(", {"Theme.swift"}),
 ]

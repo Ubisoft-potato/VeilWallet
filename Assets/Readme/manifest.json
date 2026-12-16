@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "appVersion": "0.10.9-dev",
-  "reviewedDate": "2026-12-12",
+  "appVersion": "0.11.0",
+  "reviewedDate": "2026-12-16",
   "renderer": "Sources/VeilWallet/PreviewRenderer.swift (DEBUG only)",
   "data": "Offline in-memory public BIP39 standard vector; synthetic transaction hashes and illustrative balances/prices; no personal wallet or private notes",
   "review": "Visual inspection, PNG chunk/CRC validation and local OCR checks; no real vault access, network calls, signing or broadcast",
@@ -9,14 +9,14 @@
   "images": [
     {
       "file": "hero.svg",
-      "sha256": "79b8764da369a404683970c47319d1b11691f6db1ff7b635a92bd7c3b46dd1bb",
+      "sha256": "6647e50ae248d8baa61582f4944f6952a8d20e0f0d33909f119ef93c4ab597ed",
       "width": 1600,
       "height": 460,
-      "source": "Original vector artwork; shield geometry from Scripts/make-icon.swift"
+      "source": "Original vector artwork using VeilGlyph.swift and VeilWordmark.swift"
     },
     {
       "file": "overview.png",
-      "sha256": "e6f6f028610f99f2bd3be8b423215212ffe65d6069f1dcacdcaf2c7d7e8c6316",
+      "sha256": "9adac44173e995ff93eb49a549e392a3945c87f0313e98816f8f39ff45e57d0f",
       "width": 2560,
       "height": 2000,
       "source": "readme-overview.png",
@@ -27,11 +27,11 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.9-dev"
+      "captureVersion": "0.11.0"
     },
     {
       "file": "swap.png",
-      "sha256": "202369c2c70e2a10cf7b87d6f8a8e5dcb97819295d3405a90450e6aa4e2f922d",
+      "sha256": "88665a7f63cea18ba4e280940b233ab6162fcb1ec7641ad6a8cb26fa49f07164",
       "width": 1300,
       "height": 1520,
       "source": "dex-preview.png",
@@ -42,11 +42,11 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.9-dev"
+      "captureVersion": "0.11.0"
     },
     {
       "file": "networks.png",
-      "sha256": "72ccbbab413eee110ca4fc9c47aad1a211c5219e55382fbc9c67e65f2cf087c8",
+      "sha256": "2a810b0f3f8b36b572189217eeb5d8cdd7498995510777d8e1d0e6e436d295fb",
       "width": 880,
       "height": 1120,
       "source": "network-search-preview.png",
@@ -57,11 +57,11 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.9-dev"
+      "captureVersion": "0.11.0"
     },
     {
       "file": "transactions.png",
-      "sha256": "b3eb6ccab4339348939156e7e62c4ef8516f5e6ab96228ae50c79ae79fa7272f",
+      "sha256": "45966f88ff9d6c06aae5d138628600e164735c21ce63b603432bac37088b1a45",
       "width": 2480,
       "height": 1800,
       "source": "transactions-preview.png",
@@ -72,12 +72,12 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.9-dev"
+      "captureVersion": "0.11.0"
     },
     {
       "file": "bridge.png",
       "source": "bridge-preview.png",
-      "sha256": "f45da75bbc76548d7792dc32b68a691c1b7d9c800d9a4acc6076486e965249e7",
+      "sha256": "8419b20577a5d3cafa9612bb652a2c3a8c5633dd3a018d9b82b7b2bd5e746b1d",
       "width": 1300,
       "height": 1560,
       "pngChunks": [
@@ -87,12 +87,12 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.9-dev"
+      "captureVersion": "0.11.0"
     },
     {
       "file": "contract.png",
       "source": "contract-preview.png",
-      "sha256": "8f2d07aa3e2ba1c130c713d1dcbb04dcfcf42a882d261fd6cea27f390a7ad79d",
+      "sha256": "1a8cb848417e4f5b11fd7b24afc45b96cf8b0b85588c3300b9cf2c5306e150e8",
       "width": 1440,
       "height": 1800,
       "pngChunks": [
@@ -102,7 +102,22 @@
         "IEND"
       ],
       "metadata": "sRGB image pixels only; no EXIF or text chunks",
-      "captureVersion": "0.10.9-dev"
+      "captureVersion": "0.11.0"
+    },
+    {
+      "file": "bitcoin.png",
+      "sha256": "128811f8eecf271a6ca5bfac099f3c399d837948bc10d3d1a708c18a3a86b7b6",
+      "width": 1340,
+      "height": 1620,
+      "source": "bitcoin.coins.png",
+      "pngChunks": [
+        "IHDR",
+        "sRGB",
+        "IDAT",
+        "IEND"
+      ],
+      "metadata": "sRGB image pixels only; no EXIF or text chunks",
+      "captureVersion": "0.11.0"
     }
   ]
 }

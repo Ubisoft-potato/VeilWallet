@@ -25,8 +25,9 @@ class PackagingTests(unittest.TestCase):
         app = Path(directory) / 'Fixture.app'
         (app / 'Contents/MacOS').mkdir(parents=True)
         (app / 'Contents/Resources').mkdir()
-        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='app.veilwallet.macos', CFBundlePackageType='APPL', CFBundleExecutable='Fixture')))
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='app.veilwallet.macos', CFBundlePackageType='APPL', CFBundleExecutable='Fixture', CFBundleIconFile='AppIcon')))
         (app / 'Contents/MacOS/Fixture').write_bytes(b'synthetic executable')
+        (app / 'Contents/Resources/AppIcon.icns').write_bytes((verify.ROOT / 'Configuration/AppIcon.icns').read_bytes())
         return app
 
     def test_public_resources_are_allowed(self):
@@ -34,6 +35,20 @@ class PackagingTests(unittest.TestCase):
             app = self.fake_app(directory)
             (app / 'Contents/Resources/ca.pem').write_text('-----BEGIN CERTIFICATE-----')
             self.assertEqual(verify.inspect(app)[1], [])
+
+    def test_icon_must_match_the_release_artwork(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = self.fake_app(directory)
+            icon = app / 'Contents/Resources/AppIcon.icns'
+            icon.write_bytes(b'stale icon')
+            self.assertIn(('Contents/Resources/AppIcon.icns', 'missing or outdated application icon'), verify.inspect(app)[1])
+            icon.unlink()
+            self.assertIn(('Contents/Resources/AppIcon.icns', 'missing or outdated application icon'), verify.inspect(app)[1])
+            plist = app / 'Contents/Info.plist'
+            info = plistlib.loads(plist.read_bytes())
+            info['CFBundleIconFile'] = 'OldIcon'
+            plist.write_bytes(plistlib.dumps(info))
+            self.assertIn(('Contents/Info.plist', 'unexpected application icon reference'), verify.inspect(app)[1])
 
     def test_wallet_files_cannot_ship(self):
         with tempfile.TemporaryDirectory() as directory:

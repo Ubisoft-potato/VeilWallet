@@ -1,32 +1,46 @@
 ![Veil Wallet — self-custody, built for macOS](Assets/Readme/hero.svg)
 
-[Product site](https://ubisoft-potato.github.io/VeilWallet/) · [Features](#what-you-can-do) · [Install](#install) · [Build](#build-from-source) · [Privacy](#privacy-and-local-data) · [Contribute](CONTRIBUTING.md)
+[Product site](https://ubisoft-potato.github.io/VeilWallet/) · [Features](#what-you-can-do) · [Install](#install) · [Build](#build-from-source) · [Privacy](#privacy-and-local-data) · [Contribute](CONTRIBUTING.md) · [Sponsor](#support-veil-wallet)
 
-**A native macOS wallet for local keys, multichain assets and Tor-routed connections.**
+**Veil Wallet · A native, self-custody wallet for macOS**
 
-Track balances across networks, swap on EVM and TRON, bridge USDT and inspect contracts in a native SwiftUI/AppKit app. Switch between English and Simplified Chinese without restarting. No account registration, analytics SDK, embedded browser or runtime artwork downloads.
+Track balances across networks, choose the Bitcoin outputs you spend, swap on EVM and TRON, and bridge USDT. Veil signs on your Mac and routes network requests through bundled Tor. Switch between English and Simplified Chinese without restarting.
 
-This page shows the current `main` branch. [Build from source](#build-from-source) for the updated controls, parallel balance checks and contract forms. The [v0.10.9 installer](#install) predates these changes.
+[What's new in v0.11.0](Documentation/RELEASE_NOTES/v0.11.0.md) · [Published installers](https://github.com/Ubisoft-potato/VeilWallet/releases) · [Build this version from source](#build-from-source)
 
-**v0.10.9 · Development preview · macOS 14+ · Apple Silicon.** The project has not undergone an independent security audit, Apple notarization or complete live-funds acceptance. Read the [security model](Documentation/SECURITY.md) before using it.
+**v0.11.0 · Development preview · macOS 14+ · Apple Silicon.** The project has not undergone an independent security audit, Apple notarization or complete live-funds acceptance. Read the [security model](Documentation/SECURITY.md) before using it.
 
 ![Veil Wallet portfolio with native navigation, USD valuation and local asset icons](Assets/Readme/overview.png)
 
-*Offline product preview using public test fixtures. Amounts and prices are illustrative; these images contain no real user wallet. Never fund published fixture addresses.*
+*All screenshots use offline public test fixtures and illustrative prices. Never send funds to the addresses shown.*
 
 ## What you can do
 
 | Area | Available in this preview |
 |---|---|
 | **Manage your keys** | Create/import English BIP39 phrases, supported private-key formats or watch-only addresses. Multiple wallets, address previews, password-protected backup display and wallet management. |
-| **See your assets** | Collapsible cross-network asset groups with exact combined balances, network price ranges and USD values; 59 EVM/TRON token presets, manual tokens, local icons, searchable networks and partial/stale-aware valuation. |
+| **See your assets** | Group matching assets across networks. Compare prices, check when balances were refreshed and see which values are missing or historical. Add tokens manually or choose from 59 EVM/TRON presets. |
 | **Send and manage transactions** | Supported EVM, BTC/LTC, SOL, TRX, APT, Cosmos Bank and XMR flows. Encrypted local archives, receipt checks and protocol-specific recovery actions. |
 | **Interact on-chain** | [ABI-driven EVM/TRON contract calls](Documentation/CONTRACTS.md), common token presets, typed inputs/results, 82 configured EVM DEX deployments, TRON SunSwap/SUN routes and separate approval-to-swap confirmation. |
 | **Bridge supported assets** | Fixed USDT routes ETH↔TRON and ETH↔BSC, with separate source and destination verification. |
 | **Use supported privacy pools** | Fixed-denomination Classic ETH/BNB pools, separate note backups, bundled offline proving and direct withdrawals. |
-| **Control the desktop experience** | Configurable idle lock, default 30 minutes; local settings, keyboard navigation, full-row disclosures and immediate language switching. |
+| **Control the desktop experience** | Collapsible sidebar, local quick search, immediate language switching and a configurable idle lock that defaults to 30 minutes. |
+
+Press **⌘K** to find a page, wallet, compatible network or available action. Use **↑** and **↓** to select, **Return** to open or **Esc** to dismiss. **⌘1–7** switches pages, **⌃⌘S** toggles the sidebar and **⇧⌘L** locks the wallet. To refresh just one balance, open **…** on the asset row and choose **Refresh this balance**.
 
 The catalog contains **81 EVM mainnets, Sepolia and BSC testnets, 39 non-EVM networks and Nostr identities**. Catalog presence, import, balance lookup and sending are different capabilities. The [complete network matrix](Documentation/PRODUCT_SCOPE.md) is the authority for individual chains.
+
+### Balance checks and recovery
+
+Veil queries independent networks in parallel. A failed lookup stays unknown. If a provider rate-limits requests, check its retry timer, refresh a single holding or retry the failed group. Portfolio balances show up to six decimal places. Hover for the exact value. This display limit leaves transaction amounts unchanged. [How balance refresh works](Documentation/ASSETS.md)
+
+### Bitcoin coin control
+
+Open **Send → UTXO selection** to inspect unspent outputs. Choose automatic selection or pick up to 20 eligible inputs. Freeze an output locally to exclude it from future selections on this Mac. In manual mode **Max** deducts the fee from the selected inputs only.
+
+| Bitcoin inputs | Before you sign |
+|:--|:--|
+| ![Offline Bitcoin output selector with eligible, frozen and reserved outputs](Assets/Readme/bitcoin.png) | **1. Choose inputs.** Search by transaction ID or amount and review what is available.<br><br>**2. Compare fees.** Choose a 2, 6 or 24 block target or enter a custom sat/vB rate. Targets are estimates.<br><br>**3. Check change.** Review the inputs, recipient, fee and change. Veil rechecks selected outputs before signing.<br><br>[Bitcoin selection and fee details](Documentation/TRANSFERS.md#bitcoin-utxo-selection) |
 
 ### Swaps and network discovery
 
@@ -35,11 +49,7 @@ The catalog contains **81 EVM mainnets, Sepolia and BSC testnets, 39 non-EVM net
 | ![EVM DEX swap form with protocol selection, asset inputs and slippage settings](Assets/Readme/swap.png) | ![Network selector with search, local logos and network filters](Assets/Readme/networks.png) |
 | Quotes, exact approvals and swaps are separate steps. | Search by name, symbol or chain ID; filter popular, funded and test networks. |
 
-EVM swaps use supported fixed deployments and local calldata construction. TRON SUN uses a Tor-routed candidate-route service with local validation. An approval is not a completed swap: verify its receipt, obtain a fresh quote and confirm the next signature. See [DEX versions and limits](Documentation/DEX.md).
-
-EVM and TRON share asset reversal, balance-based amounts, slippage presets and live expiry indicators. Pending bridges stay in Transactions after source confirmation. For EVM destinations, an optional recent-event lookup can find the destination hash through the selected RPC.
-
-TRON prepares required approvals before fetching the final price quote. It checks each saved approval's solidified receipt automatically, then presents the next required review. Every signature remains separately confirmed; authorization waiting time does not age the final swap quote.
+EVM swaps use fixed deployments and locally constructed calldata. TRON SUN requests candidate routes over Tor and validates them locally. Veil checks each required TRON approval's solidified receipt before requesting a fresh swap quote. Review each signature separately. [DEX versions and limits](Documentation/DEX.md)
 
 ### USDT bridges and contract calls
 
@@ -48,13 +58,13 @@ TRON prepares required approvals before fetching the final price quote. It check
 | ![Allbridge OFT route from Ethereum to TRON](Assets/Readme/bridge.png) | ![Read-only USDC balance query on Base](Assets/Readme/contract.png) |
 | Allbridge OFT connects Ethereum and TRON. Stargate V2 connects Ethereum and BNB Chain. Verify destination delivery separately. | Choose a token preset or import an ABI. Watch-only accounts can query contract state. Writes require separate review and signing. |
 
+Pending bridges stay in Transactions after source confirmation. For EVM destinations, an optional recent-event lookup can find the destination hash through the selected RPC.
+
 ### Transactions you can inspect
 
 ![Native transaction management showing local transaction groups, statuses and expandable signed hashes](Assets/Readme/transactions.png)
 
 Transactions stay in an encrypted local queue and archive. Supported tools include same-payload manual rebroadcast, EVM nonce queues/speed-up/cancellation and transparent BTC/LTC RBF/single-level CPFP. Unknown broadcast results retain their original hash; the app does not automatically repeat a payment.
-
-[Bitcoin coin control](Documentation/TRANSFERS.md#bitcoin-utxo-selection) lets you inspect, select or freeze individual outputs, compare fees and change, and review every input before signing. Manual Max uses only the selected outputs.
 
 [Transaction management](Documentation/TRANSACTIONS.md) · [Transfer support](Documentation/TRANSFERS.md) · [Bridges and privacy pools](Documentation/BRIDGES_PRIVACY.md)
 
@@ -121,12 +131,12 @@ Run commands from the repository root. A first build needs internet access for p
 |---|---|
 | macOS 14+ on Apple Silicon | Native build, code signing and DMG verification |
 | Xcode or Command Line Tools; Swift 6.1+ | SwiftUI/AppKit, C compilation and SwiftPM; local validation used Swift 6.4 |
-| Go 1.26.11 | Offline multichain C archive |
+| Go 1.26.12 | Offline multichain C archive |
 | Python 3 | Catalog, provenance, audit and packaging checks |
 | Node.js/npm | Development preparation of the pinned offline proof helper |
 | GnuPG, curl, tar, shasum, ripgrep | Runtime verification and source checks |
 
-CI pins Xcode 26.3, Go 1.26.11 and an ARM64 macos-26 runner. See [build details](Documentation/DMG_BUILD.md) for exact workflow behavior.
+CI pins Xcode 26.3, Go 1.26.12 and an ARM64 macos-26 runner. See [build details](Documentation/DMG_BUILD.md) for exact workflow behavior.
 
 Scripts/go.sh selects the exact version in Configuration/Toolchains.json. If it is not installed, Go downloads and verifies that developer toolchain into the project cache. No user-wide Go setting is changed. Runtime wallet code does not download toolchains.
 
@@ -152,6 +162,8 @@ python3 Scripts/check-dependencies.py --report build/DEPENDENCY-CHECK.json
 ~~~
 
 Run SwiftPM operations sequentially. The wrapper builds the offline Go archive and configures the installed Swift Testing macros. Tests use disposable public fixtures; optional independent-Node/Anvil checks have additional prerequisites described in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+The sidebar, unlock screen and app icon share the same [V outline](Sources/VeilWallet/VeilGlyph.swift). After changing it, run `./Scripts/make-icon.sh` to regenerate `Configuration/AppIcon.icns` before building. The package check compares the bundled icon with this file.
 
 The Release App is written to **build/Veil Wallet.app**:
 

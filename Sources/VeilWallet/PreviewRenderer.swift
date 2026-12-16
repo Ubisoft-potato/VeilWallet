@@ -7,16 +7,62 @@ import WalletCore
 
 // Render only our own hierarchy with public BIP39 test vectors, without disk vault access or networking.
 @MainActor enum PreviewRenderer {
+    // Unlike the borderless previews, exercise the actual SwiftUI scene and AppKit frame.
+    static var windowDestination: URL? {
+        guard let index = CommandLine.arguments.firstIndex(of: "--verify-window"),
+              CommandLine.arguments.indices.contains(index + 1) else { return nil }
+        return URL(fileURLWithPath: CommandLine.arguments[index + 1])
+    }
+
+    static func checkWindow(_ model: AppModel, to destination: URL) {
+        guard !model.gate.isReady, model.wallet?.kind == .watch else { exit(1) }
+        model.local.chains = Chain.defaults.filter { [1, 56].contains($0.id) }
+        model.local.assetBalances = model.assetQueries.compactMap { query in
+            let amount: String
+            switch (query.chain.id, query.token?.symbol) {
+            case (1, nil): amount = "12.345678987654321"
+            case (1, "USDT"): amount = "56.123456"
+            case (56, "USDT"): amount = "2.0000001234567"
+            case (56, nil): amount = "0.000000024"
+            default: return nil
+            }
+            guard let value = try? Ethereum.parseUnits(amount, decimals: query.decimals) else { return nil }
+            return AssetBalanceSnapshot(query: query, balance: value)
+        }
+        model.selectionChanged()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+            guard let window = NSApp.windows.first(where: { $0.styleMask.contains(.titled) && $0.isVisible }),
+                  let frame = window.contentView?.superview, !model.gate.isReady else { exit(2) }
+            for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                guard let control = window.standardWindowButton(button), !control.isHiddenOrHasHiddenAncestor,
+                      !control.bounds.isEmpty, frame.bounds.contains(control.convert(control.bounds, to: frame)) else { exit(3) }
+            }
+            do {
+                try writeImage(of: frame, to: destination)
+                try capture(VeilWordmark(height: 30).frame(width: 140, height: 60).background(Color.veilSidebar),
+                            to: destination.deletingPathExtension().appendingPathExtension("brand.png"),
+                            size: NSSize(width: 140, height: 60))
+            } catch { exit(4) }
+            guard window.titleVisibility == .hidden, window.titlebarAppearsTransparent,
+                  window.styleMask.contains(.fullSizeContentView), window.isMovable else { exit(5) }
+            exit(0)
+        }
+    }
+
     static func render(to destination: URL) throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let model = AppModel(previewMode: true)
+        if CommandLine.arguments.contains("--zh") {
+            WalletLocalization.useInMemoryLanguagePreferencesForVerification(.simplifiedChinese)
+        }
+        if CommandLine.arguments.contains("--wordmark-only") {
+            try capture(VeilWordmark(height: 126), to: destination, size: NSSize(width: 340, height: 190))
+            return
+        }
         if CommandLine.arguments.contains("--bitcoin-send-only") {
             guard let bitcoin = Chain.defaults.first(where: { $0.family == .bitcoin }) else { throw WalletError.networkBlocked }
             model.chainID = bitcoin.id
             model.profileID = "btc.segwit"
-            if CommandLine.arguments.contains("--zh") {
-                WalletLocalization.useInMemoryLanguagePreferencesForVerification(.simplifiedChinese)
-            }
             try capture(NativeSendView().environmentObject(model), to: destination, size: NSSize(width: 670, height: 780))
             let rows = [365000, 201540, 75210, 16591, 8250, 432, 0].enumerated().map { i, amount in
                 UnspentOutput(txid: String(repeating: String(i + 1), count: 64), index: UInt32(i),
@@ -116,6 +162,9 @@ import WalletCore
             }
         }
         model.restoreSelectedBalances()
+        let previews = destination.deletingLastPathComponent()
+        try capture(RootView().environmentObject(model), to: previews.appendingPathComponent("compact.png"), size: NSSize(width: 1080, height: 740))
+        try capture(WorkspaceSearch { _ in }.environmentObject(model), to: previews.appendingPathComponent("command.png"), size: NSSize(width: 600, height: 510))
         try capture(ScrollView { VStack(alignment: .leading, spacing: 14) {
             Text(L("message.ui_fixture_example_prices_and_balances_not_live_prices_or")).font(.system(size: 14, weight: .semibold)).foregroundStyle(.orange)
             AssetsView().environmentObject(model)
@@ -135,6 +184,11 @@ import WalletCore
         window.appearance = NSAppearance(named: .darkAqua); window.contentView = view
         view.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        defer { window.orderOut(nil) }
+        try writeImage(of: view, to: destination)
+    }
+
+    private static func writeImage(of view: NSView, to destination: URL) throws {
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.fileWriteUnknown) }
         view.cacheDisplay(in: view.bounds, to: bitmap)
         // Export pixels only; do not carry AppKit EXIF/text properties into
@@ -163,7 +217,6 @@ import WalletCore
             offset = end
         }
         try clean.write(to: destination, options: .atomic)
-        window.orderOut(nil)
     }
 }
 #endif

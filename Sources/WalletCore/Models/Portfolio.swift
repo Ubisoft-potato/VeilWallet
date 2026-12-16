@@ -1,7 +1,7 @@
 import Foundation
 import BigInt
 
-public struct AssetQuery: Identifiable, Sendable {
+public struct AssetQuery: Identifiable, Equatable, Sendable {
     public let walletID: UUID
     public let chain: Chain
     public let account: WalletAccount
@@ -87,7 +87,13 @@ public enum PortfolioPlanner {
             let a = lhs.chain.id == selectedChain ? 0 : 1, b = rhs.chain.id == selectedChain ? 0 : 1
             if a != b { return a < b }
             if lhs.chain.id != rhs.chain.id { return EVMNetworkSupport.rank(lhs.chain) == EVMNetworkSupport.rank(rhs.chain) ? lhs.chain.name < rhs.chain.name : EVMNetworkSupport.rank(lhs.chain) < EVMNetworkSupport.rank(rhs.chain) }
-            if lhs.account.profileID != rhs.account.profileID { return lhs.account.profileID < rhs.account.profileID }
+            if lhs.account.profileID != rhs.account.profileID {
+                if lhs.chain.id == selectedChain {
+                    if lhs.account.profileID == selectedProfile { return true }
+                    if rhs.account.profileID == selectedProfile { return false }
+                }
+                return lhs.account.profileID < rhs.account.profileID
+            }
             return lhs.token == nil && rhs.token != nil
         }
     }

@@ -10,9 +10,9 @@ struct SheetFrame<Content: View>: View {
     @ViewBuilder var content: Content
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 8) { Text(title).font(.system(size: 24, weight: .semibold)); Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(4) }
+                VStack(alignment: .leading, spacing: 8) { Text(title).font(.system(size: 22, weight: .semibold)).tracking(-0.35); Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary).lineSpacing(4) }
                 Spacer()
                 IconButton(symbol: "xmark", title: L("action.close")) { dismiss() }
                     .keyboardShortcut(.cancelAction)

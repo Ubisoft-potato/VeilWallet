@@ -4,9 +4,16 @@ import WalletCore
 @main
 struct VeilWalletApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    #if DEBUG
+    @StateObject private var model = AppModel(previewMode: PreviewRenderer.windowDestination != nil)
+    #else
     @StateObject private var model = AppModel()
+    #endif
     init() {
         #if DEBUG
+        if PreviewRenderer.windowDestination != nil, CommandLine.arguments.contains("--zh") {
+            WalletLocalization.useInMemoryLanguagePreferencesForVerification(.simplifiedChinese)
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--verify-trade-forms"), CommandLine.arguments.count > index + 1 {
             do { try UIInteractionChecks.runTradeForms(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])); exit(0) }
             catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
@@ -50,8 +57,14 @@ struct VeilWalletApp: App {
         WindowGroup {
             RootView().environmentObject(model).preferredColorScheme(.dark)
                 .frame(minWidth: 1080, minHeight: 740)
-                .onAppear { delegate.model = model }
+                .onAppear {
+                    delegate.model = model
+                    #if DEBUG
+                    if let url = PreviewRenderer.windowDestination { PreviewRenderer.checkWindow(model, to: url) }
+                    #endif
+                }
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1240, height: 820)
         .commands {
             CommandGroup(replacing: .newItem) {}

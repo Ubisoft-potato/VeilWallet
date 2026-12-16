@@ -9,12 +9,11 @@ struct NetworkSwitcher: View {
             HStack(spacing: 9) {
                 AssetLogo(chain: model.chain, size: 23)
                 Text(model.chain.name).lineLimit(1)
-                Spacer(minLength: 0)
                 Image(systemName: showing ? "chevron.up" : "chevron.down")
                     .font(.system(size: 10, weight: .semibold)).foregroundStyle(showing ? Color.veilAccent : .secondary)
             }.font(.system(size: 13, weight: .semibold)).padding(.horizontal, 12)
-                .frame(maxWidth: 230, minHeight: 40).contentShape(Rectangle())
-        }.buttonStyle(ChoiceFieldStyle(expanded: showing)).accessibilityLabel(L("message.switch_network") + model.chain.name).popover(isPresented: $showing, arrowEdge: .bottom) {
+                .frame(minHeight: 40).contentShape(Rectangle())
+        }.buttonStyle(ChoiceFieldStyle(expanded: showing, toolbar: true)).accessibilityLabel(L("message.switch_network") + model.chain.name).popover(isPresented: $showing, arrowEdge: .bottom) {
             NetworkSearchView { showing = false }.environmentObject(model).preferredColorScheme(.dark)
         }.onChange(of: model.busy) { _, busy in if busy { showing = false } }
     }
@@ -47,13 +46,21 @@ struct NetworkSearchView: View {
         let chains = self.chains
         let highlighted = chains.first { $0.id == (focusedOption ?? cursor) }
         let active = highlighted?.id ?? (term.isEmpty && chains.contains { $0.id == model.chainID } ? model.chainID : nil)
+        let move: (Int) -> Void = { step in
+            guard !model.busy, !chains.isEmpty else { return }
+            let index = chains.firstIndex { $0.id == active } ?? -1
+            let next = chains[min(chains.count - 1, max(0, index + step))].id
+            if focusedOption != nil { focusedOption = next }
+            cursor = next
+        }
         VStack(alignment: .leading, spacing: 15) {
             HStack { Text(L("message.select_network")).font(.system(size: 19, weight: .semibold)); Spacer(); Text("\(chains.count)").foregroundStyle(.secondary) }
-            WalletSearch(prompt: L("message.search_name_asset_or_chain_id"), text: $search, autoFocus: true)
-                .onSubmit {
-                    if let highlighted { choose(highlighted) }
-                    else if chains.count == 1, let chain = chains.first { choose(chain) }
-                }
+            WalletSearch(prompt: L("message.search_name_asset_or_chain_id"), text: $search,
+                         commands: SearchCommands(move: move, submit: {
+                            if let highlighted { choose(highlighted) }
+                            else if chains.count == 1, let chain = chains.first { choose(chain) }
+                         }, cancel: selected))
+                .interactionFrame("network.search")
             WalletSegments(title: L("message.filter"), selection: $filter, options: [
                 (0, L("message.all")),
                 (1, L("message.common")),
@@ -97,10 +104,7 @@ struct NetworkSearchView: View {
             .onExitCommand { selected() }
             .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                 guard !model.busy, !chains.isEmpty else { return .ignored }
-                let index = chains.firstIndex { $0.id == active } ?? -1
-                let next = chains[min(chains.count - 1, max(0, index + (key.key == .upArrow ? -1 : 1)))].id
-                if focusedOption != nil { focusedOption = next }
-                cursor = next
+                move(key.key == .upArrow ? -1 : 1)
                 return .handled
             }
     }

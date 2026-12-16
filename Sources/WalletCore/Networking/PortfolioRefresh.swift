@@ -83,7 +83,7 @@ extension PortfolioClient {
                                 try await receive(query, .failure(cause))
                             }
                             switch cause {
-                            case .http(429), .rateLimited: return Completion(host: host, blocked: cause)
+                            case .http(429), .rpcRejected(429), .rateLimited: return Completion(host: host, blocked: cause)
                             default: return Completion(host: host)
                             }
                         }

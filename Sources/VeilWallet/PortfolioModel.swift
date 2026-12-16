@@ -11,6 +11,13 @@ struct CachedPortfolioPlan {
     let queries: [AssetQuery]
 }
 
+enum PortfolioRefresh {
+    case automatic, manual, account
+    case network(UInt64)
+    case failed(network: UInt64?)
+    case asset(AssetQuery)
+}
+
 @MainActor extension AppModel {
     var preferences: WalletPreferences { local.preferences ?? WalletPreferences() }
     var assetQueries: [AssetQuery] { plannedAssets(.all) }
@@ -54,30 +61,72 @@ struct CachedPortfolioPlan {
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             }
             guard !Task.isCancelled else { return }
-            if !busy { await refreshPortfolio(force: false) }
+            if !busy { await refreshPortfolio(.automatic) }
             guard !Task.isCancelled else { return }
-            let nextRetry = discoveryQueries.compactMap { snapshot($0)?.retryAt }.min()
-            let delay = min(preferences.refreshInterval, max(15, nextRetry?.timeIntervalSinceNow ?? preferences.refreshInterval))
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            await waitForBalanceRefresh()
         }
     }
-    func refreshPortfolio(force: Bool = true, selectedOnly: Bool = false, failedOnly: Bool = false, networkOnly: Bool = false, targetChain: UInt64? = nil) async {
-        guard networkSessionReady, !busy, !discovering, walletID != nil else { return }
-        let operation = epoch, run = UUID(), selection = assetRefreshKey
-        let queries = (selectedOnly || failedOnly || networkOnly || targetChain != nil) ? assetQueries : discoveryQueries
-        let now = Date(), interval = preferences.refreshInterval
-        let jobs = queries.filter { query in
-            guard query.automatic, targetChain == nil || query.chain.id == targetChain, !(selectedOnly || networkOnly) || query.chain.id == chainID,
-                  !selectedOnly || query.account.profileID == account?.profileID else { return false }
-            if failedOnly { return snapshot(query)?.error != nil }
-            return force || snapshot(query)?.needsRefresh(at: now, interval: interval) != false
+
+    var balanceRetryDates: [UInt64: Date] {
+        guard preferences.autoRefreshAssets else { return [:] }
+        var dates = [UInt64: Date]()
+        for query in discoveryQueries where query.automatic {
+            guard let date = snapshot(query)?.retryAt else { continue }
+            dates[query.chain.id] = min(dates[query.chain.id] ?? date, date)
         }
+        return dates
+    }
+
+    // A manual scan can add or clear retries during the normal refresh interval.
+    // Reschedule the wait without polling, extending the interval or starting a new scan early.
+    private func waitForBalanceRefresh() async {
+        let scheduled = Date().addingTimeInterval(preferences.refreshInterval)
+        while !Task.isCancelled, networkSessionReady {
+            let next = min(scheduled, balanceRetryDates.values.min() ?? scheduled)
+            let delay = max(1, next.timeIntervalSinceNow)
+            let timer = Task { try await Task.sleep(for: .seconds(delay)) }
+            balanceTimer = timer
+            let result = await withTaskCancellationHandler { await timer.result } onCancel: { timer.cancel() }
+            guard !Task.isCancelled else { return }
+            balanceTimer = nil
+            if case .success = result { return }
+        }
+    }
+
+    func balanceJobs(for request: PortfolioRefresh, now: Date = Date()) -> [AssetQuery] {
+        let candidates: [AssetQuery]
+        switch request {
+        case .automatic:
+            let interval = preferences.refreshInterval
+            candidates = discoveryQueries.filter { snapshot($0)?.needsRefresh(at: now, interval: interval) != false }
+        case .manual:
+            candidates = discoveryQueries
+        case .account:
+            guard let account else { return [] }
+            candidates = assetQueries.filter { $0.chain.id == chainID && $0.account == account }
+        case .network(let id):
+            candidates = assetQueries.filter { $0.chain.id == id }
+        case .failed(let network):
+            candidates = assetQueries.filter { (network == nil || $0.chain.id == network) && snapshot($0)?.error != nil }
+        case .asset(let target):
+            // A menu can outlive a wallet, address, token or endpoint change.
+            guard target.automatic, assetQueries.contains(target) else { return [] }
+            return [target]
+        }
+        return candidates.filter(\.automatic)
+    }
+
+    func refreshPortfolio(_ request: PortfolioRefresh) async {
+        guard ready, !discovering, walletID != nil else { return }
+        let operation = epoch, run = UUID(), selection = assetRefreshKey
+        let jobs = balanceJobs(for: request)
         guard !jobs.isEmpty else { restoreSelectedBalances(); return }
         let client = PortfolioClient(transport: TorTransport(gate: gate), isolation: isolationKey + ":assets")
         discovering = true; discoveryRun = run; discoveryCompleted = 0; discoveryTotal = jobs.count
         defer {
             if discoveryRun == run {
                 discovering = false; discoveryRun = nil; discoveryTask = nil; checkingAssets = []
+                balanceTimer?.cancel()
             }
         }
         let task = Task { @MainActor in
@@ -164,7 +213,7 @@ struct CachedPortfolioPlan {
             guard session == epoch else { return }
             if chainID == selected.id { selectionChanged() }
             busy = false
-            if self.walletID == walletID { await refreshPortfolio(targetChain: selected.id) }
+            if self.walletID == walletID { await refreshPortfolio(.network(selected.id)) }
         } catch {
             if session == epoch {
                 busy = false

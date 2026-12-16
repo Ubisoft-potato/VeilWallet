@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -1 232 102" role="img" aria-label="Veil">
+  <g fill="#f6f6f6">
+    <path d="M 1 27 C 2 21 7 16 15 16 C 27 16 30 30 32 43 L 39 76 C 54 61 70 31 76 10 C 78 4 83 0 91 0 C 96 0 98 3 96 11 C 90 41 67 76 45 96 C 40 101 31 102 26 95 C 18 84 15 57 11 45 C 8 36 -1 35 1 27 Z M 5 9 C 26 2 41 -6 65 10 C 61 20 56 24 51 25 C 38 29 30 4 5 9 Z"/>
+    <g transform="scale(2.366864) translate(8.5 -0.8)">
+      <path d="M32 30C40 30 51 27 51 21C51 11 33 15 31 30C29 42 42 42 49 36 M63 16L59.5 32C58 39 61 40 65 38 M82 4L76 31C74 40 79 41 84 37" fill="none" stroke="#f6f6f6" stroke-width="6.25" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="65.6" cy="4.5" r="3.7"/>
+    </g>
+  </g>
+</svg>

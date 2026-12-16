@@ -4,9 +4,9 @@ Version 0.10.2 updates the native dependency graph and makes advisory checks rep
 
 ## Native crypto and toolchain
 
-Go 1.26.11 resolves the standard-library version match for [GO-2026-6859](https://vuln.go.dev/ID/GO-2026-6859.json). Both the developer wrapper and CI select this patched toolchain; the full online advisory gate remains enabled.
+The macOS build and CI use Go 1.26.12. This patch addresses the standard-library matches reported for 1.26.11 ([GO-2026-7037](https://vuln.go.dev/ID/GO-2026-7037.json), [GO-2026-7039](https://vuln.go.dev/ID/GO-2026-7039.json), [GO-2026-7049](https://vuln.go.dev/ID/GO-2026-7049.json), [GO-2026-7051](https://vuln.go.dev/ID/GO-2026-7051.json), [GO-2026-7052](https://vuln.go.dev/ID/GO-2026-7052.json)). The online dependency check remains enabled.
 
-- [Toolchains.json](../Configuration/Toolchains.json) pins Go 1.26.11. [go.sh](../Scripts/go.sh) selects it for builds, license collection and build metadata without modifying user-wide settings. Missing developer toolchains are downloaded with Go checksum-database verification into the project cache.
+- [Toolchains.json](../Configuration/Toolchains.json) pins Go 1.26.12. [go.sh](../Scripts/go.sh) selects it for builds, license collection and build metadata without modifying user-wide settings. Missing developer toolchains are downloaded with Go checksum-database verification into the project cache.
 - The [Go module files](../Native/ChainCore/go.mod) pin edwards25519 1.2.0, geth 1.17.10, gnark-crypto 0.22.0, current x/sys and the upstream x/crypto change that removes the unmaintained OpenPGP package. Module sums remain checked. The vendored OKX SDK subtree remains unchanged.
 - Existing independent public signing/derivation fixtures, local transaction integration and official offline Monero tests verify compatibility. These tests do not replace independent cryptographic review.
 

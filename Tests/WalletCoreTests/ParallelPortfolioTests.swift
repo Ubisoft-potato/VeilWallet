@@ -7,9 +7,12 @@ private actor ParallelBalances: PrivateRequesting {
     var requests = 0, active = 0, peak = 0, hostPeak = 0
     var hosts = [String: Int](), genesis = [String: Int]()
     var seen = Set<String>(), errors = 0
+    let throttledHost: String?
+    var limitedReads = 0
     let wrongBTC: Bool
     let holdUntilCancelled: Bool
-    init(wrongBTC: Bool = false, holdUntilCancelled: Bool = false) {
+    init(wrongBTC: Bool = false, holdUntilCancelled: Bool = false, throttledHost: String? = nil) {
+        self.throttledHost = throttledHost
         self.wrongBTC = wrongBTC
         self.holdUntilCancelled = holdUntilCancelled
     }
@@ -46,7 +49,12 @@ private actor ParallelBalances: PrivateRequesting {
         case "eth_chainId":
             let chain = try #require(Int(request.url.lastPathComponent))
             value = .string("0x" + String(chain, radix: 16))
-        case "eth_getBalance": value = .string("0x1")
+        case "eth_getBalance":
+            if host == throttledHost {
+                limitedReads += 1
+                throw WalletError.rpcRejected(429)
+            }
+            value = .string("0x1")
         case "getGenesisHash":
             genesis[host, default: 0] += 1
             value = .string("5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d")
@@ -76,6 +84,15 @@ struct ParallelPortfolioTests {
         #expect(await fixture.errors == 0)
     }
 
+    @Test func rpcThrottleStopsQueuedReadsOnlyOnThatHost() async throws {
+        let fixture = ParallelBalances(throttledHost: "shared.invalid"), queries = jobs()
+        try await PortfolioClient(transport: fixture, isolation: "test").refresh(queries) { await fixture.receive($0, $1) }
+        #expect(await fixture.seen.count == queries.count)
+        #expect(await fixture.errors == 6)
+        // At most two reads could have already been in flight for the shared provider.
+        #expect((1...2).contains(await fixture.limitedReads))
+    }
+
     @Test(arguments: [false, true])
     func nativeProfilesShareOneIdentityPerChainPerPass(wrongBTC: Bool) async throws {
         let wallet = UUID(), fixture = ParallelBalances(wrongBTC: wrongBTC)
@@ -88,6 +105,11 @@ struct ParallelPortfolioTests {
             queries += accounts.filter { chain.profileKeys.contains($0.profileID) }.map { AssetQuery(walletID: wallet, chain: chain, account: $0) }
         }
         #expect(queries.count == 8)
+        let walletSummary = WalletSummary(id: wallet, name: "Fixture", address: "", kind: .watch, accounts: accounts)
+        let bitcoin = try #require(queries.first { $0.chain.family == .bitcoin }?.chain)
+        let plan = PortfolioPlanner.queries(wallet: walletSummary, chains: [bitcoin], customTokens: [], scope: .selected,
+                                            selectedChain: bitcoin.id, selectedProfile: "btc.taproot")
+        #expect(plan.map { $0.account.profileID } == ["btc.taproot", "btc.legacy", "btc.nested", "btc.segwit"])
         try await PortfolioClient(transport: fixture, isolation: "test").refresh(queries) { await fixture.receive($0, $1) }
         #expect(await fixture.genesis == ["btc.invalid": 1, "ltc.invalid": 1, "sol.invalid": 1])
         #expect(await fixture.errors == (wrongBTC ? 4 : 0))

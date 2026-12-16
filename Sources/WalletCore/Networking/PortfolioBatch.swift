@@ -85,7 +85,7 @@ extension PortfolioClient {
         do { return .success(try await operation()) }
         catch let error as WalletError {
             switch error {
-            case .networkBlocked, .rateLimited, .http(403), .http(429), .http(503): throw error
+            case .networkBlocked, .rateLimited, .http(403), .http(429), .rpcRejected(429), .http(503): throw error
             default: return .failure(error)
             }
         } catch is CancellationError { throw CancellationError() }

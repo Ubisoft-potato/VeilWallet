@@ -15,6 +15,6 @@ if [ -n "$(ls -A "$site")" ]; then
 fi
 
 install -d "$site/screenshots" "$site/networks"
-install -m 644 Website/{index.html,styles.css,mark.svg} "$site/"
-install -m 644 Assets/Readme/{overview,networks,swap,bridge,contract,transactions}.png "$site/screenshots/"
+install -m 644 Website/{index.html,styles.css,mark.svg,wordmark.svg} "$site/"
+install -m 644 Assets/Readme/{overview,bitcoin,networks,swap,bridge,contract,transactions}.png "$site/screenshots/"
 install -m 644 Sources/WalletCore/Resources/AssetLogos/asset-{eth,btc,sol,trx,ltc,xmr}.png "$site/networks/"

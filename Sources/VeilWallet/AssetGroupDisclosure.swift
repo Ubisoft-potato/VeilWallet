@@ -10,6 +10,8 @@ struct AssetGroupDisclosure<Holdings: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let balance = summary.balanceText
+        let hint = L("assets.group.toggle_hint")
         VStack(spacing: 0) {
             Button {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
@@ -30,7 +32,7 @@ struct AssetGroupDisclosure<Holdings: View>: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     price.frame(width: 120, alignment: .trailing)
                     VStack(alignment: .trailing, spacing: 6) {
-                        Text(summary.displayBalance).font(.system(size: 16, weight: .medium, design: .monospaced)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.65)
+                        PortfolioAmount(value: balance).font(.system(size: 16, weight: .medium, design: .monospaced)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.65)
                         Text(summary.valuation.displayTotal).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
                         if updating { Text(L("message.updating")).foregroundStyle(Color.veilAccent) }
                         else if summary.unknownBalances > 0 { Text(L("assets.group.unknown_balances", summary.unknownBalances)).foregroundStyle(.orange) }
@@ -43,8 +45,8 @@ struct AssetGroupDisclosure<Holdings: View>: View {
                 }.padding(20).frame(minHeight: 98).contentShape(Rectangle())
             }.buttonStyle(RowButtonStyle(selected: expanded, cornerRadius: 0))
                 .accessibilityLabel(L("assets.group.accessibility", group.symbol, group.networks.count))
-                .accessibilityValue(expanded ? L("disclosure.collapse") : L("disclosure.expand"))
-                .help(L("assets.group.toggle_hint"))
+                .accessibilityValue(balance.exact + " · " + (expanded ? L("disclosure.collapse") : L("disclosure.expand")))
+                .help(balance.compact == balance.exact ? hint : balance.exact + " " + group.symbol + "\n" + hint)
                 .interactionFrame("assets.group." + group.symbol)
             if expanded {
                 VStack(spacing: 0) { holdings }

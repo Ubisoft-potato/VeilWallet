@@ -23,7 +23,11 @@ struct MoneroStatusView: View {
                 }
                 Text(L("message.a_restore_height_that_is_too_high_misses_earlier_receipts"))
                     .font(.system(size: 10)).foregroundStyle(.orange)
-                if let balance = model.monero.balance { Text(L("message.unlocked_and_spendable") + Ethereum.formatUnits(balance.unlocked, decimals: 12, precision: 12) + " XMR").font(.system(size: 12)) }
+                if let balance = model.monero.balance {
+                    let amount = PortfolioBalanceText(balance.unlocked, decimals: 12)
+                    Text(L("message.unlocked_and_spendable") + amount.compact + " XMR")
+                        .font(.system(size: 12)).help(amount.exact + " XMR")
+                }
             }
         }.onAppear { height = String(model.moneroRestoreHeight) }
     }

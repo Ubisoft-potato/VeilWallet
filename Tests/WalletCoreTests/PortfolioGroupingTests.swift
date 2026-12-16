@@ -23,7 +23,8 @@ struct PortfolioGroupingTests {
         #expect(group.holdings.count == 2); #expect(group.networks.count == 2)
         let balances = [AssetBalanceSnapshot(query: eth, balance: try Ethereum.parseUnits("1.234567", decimals: 6)), AssetBalanceSnapshot(query: bsc, balance: try Ethereum.parseUnits("2.000000000000000001", decimals: 18))]
         let summary = PortfolioAssetGroupSummary(group: group, balances: balances, prices: try [price(eth, "0.998", now: now), price(bsc, "1.001", now: now)], balanceMaxAge: 300, now: now)
-        #expect(summary.decimals == 18); #expect(summary.displayBalance == "3.234567000000000001")
+        #expect(summary.decimals == 18); #expect(summary.displayBalance == "3.234567")
+        #expect(summary.balanceText.exact == "3.234567000000000001")
         #expect(summary.valuation.total == (balances[0].balance! * (try USDValue.priceUnits(Decimal(string: "0.998")!)) / BigUInt(10).power(6)) + (balances[1].balance! * (try USDValue.priceUnits(Decimal(string: "1.001")!)) / BigUInt(10).power(18)))
         #expect(summary.minimumPrice == (try USDValue.priceUnits(Decimal(string: "0.998")!)))
         #expect(summary.maximumPrice == (try USDValue.priceUnits(Decimal(string: "1.001")!)))
@@ -70,6 +71,19 @@ struct PortfolioGroupingTests {
         let changedGroup = try #require(PortfolioAssetGroup.groups([AssetQuery(walletID: walletID, chain: changed, account: account, token: eth.token)]).first)
         #expect(PortfolioAssetGroupSummary(group: changedGroup, balances: [previous], prices: [], balanceMaxAge: 300, now: now).balance == nil)
     }
+    @Test func compactBalanceUsesAtMostSixPlacesWithoutRoundingUp() throws {
+        for (text, decimals, display) in [
+            ("12.345678999999999999", 18, "12.345678"), ("0.00000001", 8, "<0.000001"),
+            ("0.000001", 8, "0.000001"), ("4.9", 6, "4.9"), ("0", 18, "0"),
+            ("123", 0, "123"), ("99999999999999999999.9999999", 18, "99999999999999999999.999999")
+        ] {
+            let amount = try Ethereum.parseUnits(text, decimals: decimals)
+            let formatted = PortfolioBalanceText(amount, decimals: decimals)
+            #expect(formatted.compact == display)
+            #expect(formatted.exact == text)
+        }
+    }
+
     @Test func aggregationRetainsTinyUnitsAndTestnetHasNoUSDValue() throws {
         let eth = try native(1)
         let other = AssetQuery(walletID: walletID, chain: eth.chain, account: WalletAccount(profileID: "second", address: "0x000000000000000000000000000000000000bEEF"))
@@ -78,7 +92,8 @@ struct PortfolioGroupingTests {
         let summary = PortfolioAssetGroupSummary(group: group, balances: [AssetBalanceSnapshot(query: eth, balance: amount), AssetBalanceSnapshot(query: other, balance: 1)], prices: [], balanceMaxAge: 300)
         #expect(summary.balance == BigUInt(2).power(256))
         let tiny = PortfolioAssetGroupSummary(group: group, balances: [AssetBalanceSnapshot(query: eth, balance: 1)], prices: [], balanceMaxAge: 300)
-        #expect(tiny.displayBalance == "0.000000000000000001")
+        #expect(tiny.displayBalance == "<0.000001")
+        #expect(tiny.balanceText.exact == "0.000000000000000001")
         let test = try native(11155111), testGroup = try #require(PortfolioAssetGroup.groups([test]).first)
         #expect(PortfolioAssetGroupSummary(group: testGroup, balances: [AssetBalanceSnapshot(query: test, balance: 1)], prices: [], balanceMaxAge: 300).valuation.displayTotal == "—")
     }

@@ -87,7 +87,7 @@ cp Documentation/THIRD_PARTY.md "$app/Contents/Resources/THIRD_PARTY.md"
 cp LICENSE "$app/Contents/Resources/Licenses/VeilWallet-MIT.txt"
 cp NOTICE.md "$app/Contents/Resources/NOTICE.md"
 cp Configuration/TrustWallet-Assets-LICENSE.txt Configuration/Cryptocurrency-Icons-CC0.txt Configuration/ErikThiart-Icons-LICENSE.txt "$app/Contents/Resources/Licenses/"
-if [ -f Configuration/AppIcon.icns ]; then cp Configuration/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"; fi
+cp Configuration/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 architecture=$(uname -m)
 for executable in "$app/Contents/MacOS/VeilWallet" "$helper/Contents/MacOS/tor" "$helper/Contents/MacOS/lyrebird" "$helper/Contents/MacOS/libevent-2.1.7.dylib" "$monero_helper/Contents/MacOS/monero-wallet-rpc" "$privacy_helper/Contents/MacOS/node"; do
     lipo "$executable" -verify_arch "$architecture" || { echo "Architecture mismatch: $executable" >&2; exit 1; }
