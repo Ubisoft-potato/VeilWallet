@@ -6,7 +6,7 @@
 
 Track balances across networks, choose the Bitcoin outputs you spend, swap on EVM and TRON, and bridge USDT. Veil signs on your Mac and routes network requests through bundled Tor. Switch between English and Simplified Chinese without restarting.
 
-[What's new in v0.11.2](Documentation/RELEASE_NOTES/v0.11.2.md) · [Published installers](https://github.com/Ubisoft-potato/VeilWallet/releases) · [Build this version from source](#build-from-source)
+[Download the v0.11.2 DMG](https://github.com/Ubisoft-potato/VeilWallet/releases/download/v0.11.2/VeilWallet-0.11.2-macOS-arm64.dmg) · [SHA256SUMS](https://github.com/Ubisoft-potato/VeilWallet/releases/download/v0.11.2/SHA256SUMS) · [Release notes](Documentation/RELEASE_NOTES/v0.11.2.md) · [All releases](https://github.com/Ubisoft-potato/VeilWallet/releases)
 
 **v0.11.2 · Development preview · macOS 14+ · Apple Silicon.** The project has not undergone an independent security audit, Apple notarization or complete live-funds acceptance. Read the [security model](Documentation/SECURITY.md) before using it.
 
@@ -94,7 +94,7 @@ Intel hardware has not been validated; the current packaged proof runtime and CI
 
 Download development installers from [GitHub Releases](https://github.com/Ubisoft-potato/VeilWallet/releases). The [workflow](.github/workflows/macos-dmg.yml) builds and mount-verifies the DMG, tests replacement/relinking of LGPL libraries, and includes exact source deliveries and checksums. Matching version tags publish a GitHub prerelease after the [source/relink delivery policy](Documentation/RELEASE_POLICY.md) passes. No Apple Developer certificate or notarization is required for this ad-hoc signed development preview.
 
-1. Download the DMG and its matching SHA256SUMS, or download the complete Actions artifact.
+1. Download the [v0.11.2 DMG](https://github.com/Ubisoft-potato/VeilWallet/releases/download/v0.11.2/VeilWallet-0.11.2-macOS-arm64.dmg) and [matching checksums](https://github.com/Ubisoft-potato/VeilWallet/releases/download/v0.11.2/SHA256SUMS), or download the complete Actions artifact.
 2. For the complete artifact, verify all files from its directory:
 
    ~~~bash
@@ -103,7 +103,7 @@ Download development installers from [GitHub Releases](https://github.com/Ubisof
 
    If you downloaded only the DMG, run shasum -a 256 on that file and compare its hash with the matching SHA256SUMS line.
 
-3. Open VeilWallet-<version>-macOS-arm64.dmg.
+3. Open `VeilWallet-0.11.2-macOS-arm64.dmg`.
 4. Drag **Veil Wallet.app** into **Applications**, then eject the disk image.
 5. Launch the app and create or unlock your local vault.
 
