@@ -38,5 +38,10 @@
       "url": "https://nodejs.org/dist/v24.22.2/node-v24.22.2.tar.xz",
       "sha256": "8fe2ec1723bb9f8d0b683907c82708debbeda64af21cb2aa214c4241eed0a061"
     }
-  ]
+  ],
+  "mirror": {
+    "name": "VeilWallet-0.10.9-upstream-source.tar.gz",
+    "url": "https://github.com/Ubisoft-potato/VeilWallet/releases/download/v0.10.9/VeilWallet-0.10.9-upstream-source.tar.gz",
+    "sha256": "4e51d9d63e8eeea734e5f4a229fa030271838c387cfe5747809082e5a67d81eb"
+  }
 }

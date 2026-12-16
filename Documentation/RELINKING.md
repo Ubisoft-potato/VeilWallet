@@ -27,6 +27,8 @@ rm -f .build/ChainCore/fingerprint
 
 This compiles a new C archive and relinks the Swift executable. The build script signs the modified application ad hoc; no publisher identity, Apple Developer certificate, notarization, remote attestation or online approval is needed. You may modify and relink LGPL components and reverse engineer the combined work to debug those changes. Do not treat an ad-hoc signature as a publisher identity or an independent security review.
 
+The build checks the SHA-256 of each upstream download against [ReleaseSources.json](../Configuration/ReleaseSources.json). If the download fails or differs, the build can recover the exact bytes from the [v0.10.9 source bundle](https://github.com/Ubisoft-potato/VeilWallet/releases/download/v0.10.9/VeilWallet-0.10.9-upstream-source.tar.gz). It verifies the pinned bundle hash, reads only the named regular file and verifies that file against the original upstream digest. A missing archive or digest mismatch stops the release. This fallback is limited to developer and CI source preparation.
+
 The supplied sources can replace developer downloads. Scripts/swift.sh and Scripts/go.sh use pinned developer dependencies; they do not impose a restriction on local source modifications. The installed wallet never downloads executable code. To replace separate Tor, Monero, Node or helper processes, build the corresponding upstream source using its supplied instructions, use the existing local protocol, then regenerate resource inventories and ad-hoc signatures. Canonical privacy-pool setup artifacts must remain compatible with the selected deployed pool; generating a different setup is a protocol change.
 
 ## Release replacement test

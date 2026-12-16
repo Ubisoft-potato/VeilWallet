@@ -66,6 +66,8 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir -p build
           git archive --format=tar.gz --prefix=VeilWallet-source/ -o "build/VeilWallet-$version-source.tar.gz" HEAD
+      - name: Verify corresponding source downloads
+        run: python3 Scripts/release-materials.py fetch
       - name: Fetch and verify bundled runtimes
         run: |
           ./Scripts/fetch-tor.sh
@@ -81,7 +83,6 @@ jobs:
         run: ./Scripts/build-dmg.sh
       - name: Prepare exact corresponding-source deliveries
         run: |
-          python3 Scripts/release-materials.py fetch
           python3 Scripts/release-materials.py prepare
           python3 Scripts/audit-source.py --source head --report build/SOURCE-AUDIT.json
           python3 Scripts/audit-source.py --source history --report build/HISTORY-AUDIT.json

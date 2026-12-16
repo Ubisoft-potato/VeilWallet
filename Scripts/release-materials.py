@@ -43,27 +43,60 @@ def source_config():
     config = json.loads((ROOT/'Configuration/ReleaseSources.json').read_text())
     if config.get('version') != 1 or not config.get('archives'):
         raise ValueError('Missing pinned upstream source inventory')
-    for entry in config['archives']:
-        if Path(entry['name']).name != entry['name'] or not entry['url'].startswith('https://'):
+    if not config.get('mirror'):
+        raise ValueError('Missing pinned source mirror')
+    for entry in [*config['archives'], config['mirror']]:
+        if (entry['name'] in {'', '.', '..'} or Path(entry['name']).name != entry['name']
+                or not entry['url'].startswith('https://')):
             raise ValueError('Unsafe upstream source location')
         if len(entry['sha256']) != 64 or any(c not in '0123456789abcdef' for c in entry['sha256']):
             raise ValueError('Invalid source hash')
     return config
 
 
+def download(url, destination):
+    subprocess.run(['curl', '--fail', '--location', '--silent', '--show-error', '--retry', '3',
+                    '--connect-timeout', '15', '--max-time', '300', '--proto', '=https', '--tlsv1.2',
+                    url, '-o', str(destination)], check=True)
+
+
+def mirrored_source(mirror, bundle, name, destination):
+    """Use only a pinned, published source bundle, never its paths or its own inventory."""
+    if not bundle.exists():
+        download(mirror['url'], bundle)
+    if digest(bundle) != mirror['sha256']:
+        raise ValueError('Published source bundle hash mismatch')
+    with tarfile.open(bundle, 'r:gz') as archive:
+        member = archive.getmember('upstream/' + name)
+        if not member.isfile():
+            raise ValueError('Expected a regular upstream archive: ' + name)
+        with archive.extractfile(member) as source, destination.open('wb') as output:
+            shutil.copyfileobj(source, output)
+
+
 def fetch():
-    cache = ROOT/'.build/release-download'; cache.mkdir(parents=True, exist_ok=True)
-    for entry in source_config()['archives']:
-        target = cache/entry['name']
-        if not target.is_file() or digest(target) != entry['sha256']:
-            temporary = target.with_suffix(target.suffix + '.partial')
-            subprocess.run(['curl', '--fail', '--location', '--silent', '--show-error', '--retry', '3',
-                            '--proto', '=https', '--tlsv1.2', entry['url'], '-o', str(temporary)], check=True)
-            if digest(temporary) != entry['sha256']:
-                temporary.unlink()
-                raise ValueError('Upstream corresponding-source hash mismatch')
-            temporary.replace(target)
-        print('Verified upstream source:', entry['name'])
+    config = source_config()
+    cache = ROOT/'.build/release-download'
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as folder:
+        bundle = Path(folder)/'mirror.tar.gz'
+        candidate = Path(folder)/'candidate'
+        for entry in config['archives']:
+            target = cache/entry['name']
+            expected = entry['sha256']
+            if target.is_symlink() or not target.is_file() or digest(target) != expected:
+                try:
+                    download(entry['url'], candidate)
+                    verified = digest(candidate) == expected
+                except subprocess.CalledProcessError:
+                    verified = False
+                if not verified:
+                    print('Upstream download unavailable or hash mismatch, checking pinned mirror:', target.name)
+                    mirrored_source(config['mirror'], bundle, target.name, candidate)
+                    if digest(candidate) != expected:
+                        raise ValueError('Mirrored source hash mismatch: ' + target.name)
+                candidate.replace(target)
+            print('Verified upstream source:', target.name)
 
 
 def archive(destination, entries):

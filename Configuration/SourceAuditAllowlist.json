@@ -2459,11 +2459,11 @@
     },
     {
       "path": "Configuration/ReleaseSources.json",
-      "sha256": "ed430101e5cfe2e477e666e9a57acd1e696661b5bb3b2a840e625622723ca4c0",
+      "sha256": "f1a63336d43bc6342636b0af3e64e20e38cc21dca1bcf6f3ab111fe3a159e19e",
       "rules": [
         "hex-32-bytes"
       ],
-      "reason": "Pinned public upstream Tor, Tor build recipe, lyrebird, Monero and Node source archive SHA256 checksums; reviewed against official release inventories and fixed upstream revisions. No credentials or wallet material."
+      "reason": "Public upstream source digests plus the v0.10.9 published source bundle, checked against SHA256SUMS and all five unchanged inner archives."
     },
     {
       "path": "Sources/WalletCore/Models/TronNetwork.swift",
