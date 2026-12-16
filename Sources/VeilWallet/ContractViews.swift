@@ -32,6 +32,44 @@ struct DexSwapView: View {
     }
     #endif
     var body: some View {
+        swapSession
+            .sheet(isPresented: reviewPresented, onDismiss: resumeApprovalIfNeeded) {
+                swapReview
+            }
+    }
+
+    private var swapSession: some View {
+        pricedSwapSheet
+            .onChange(of: model.walletID) { _, _ in resetSession() }
+            .onChange(of: model.chainID) { _, _ in
+                resetSession()
+                inputID = "native"
+                outputID = ""
+                venueID = ""
+                amount = ""
+                selectDefaults()
+            }
+            .onChange(of: model.profileID) { _, _ in resetSession() }
+            .onChange(of: model.epoch) { _, _ in resetSession() }
+            .onDisappear { operation?.cancel() }
+    }
+
+    private var pricedSwapSheet: some View {
+        swapSheet
+            .onChange(of: venueID) { _, _ in
+                quote = nil
+                fee = "0"
+                viaWrapped = false
+                stable = false
+                poolID = ""
+            }
+            .onChange(of: fee) { _, _ in quote = nil }
+            .onChange(of: stable) { _, _ in quote = nil }
+            .onChange(of: viaWrapped) { _, _ in quote = nil }
+            .onChange(of: poolID) { _, _ in quote = nil }
+    }
+
+    private var swapSheet: some View {
         SheetFrame(title: L("message.dex_swap"), subtitle: model.chain.name + L("message.local_encoding_on_chain_quotes_through_tor")) {
             ScrollView { swapContent }.frame(height: TradeLayout.height(reserving: 350))
             if let progress { Text(LS(progress)).font(.system(size: 12)).foregroundStyle(.secondary) }
@@ -39,33 +77,40 @@ struct DexSwapView: View {
             TradeWindow(start: quote?.quotedAt, expired: { quote?.isExpired == true }) { ended in
                 swapActions(expired: ended)
             }
-        }.onAppear { selectDefaults() }
-            .onChange(of: inputID) { _, _ in clearPricing() }.onChange(of: outputID) { _, _ in clearPricing() }
-            .onChange(of: amount) { _, _ in clearPricing() }.onChange(of: slippage) { _, _ in clearPricing() }
-            .onChange(of: venueID) { _, _ in quote = nil; fee = "0"; viaWrapped = false; stable = false; poolID = "" }
-            .onChange(of: fee) { _, _ in quote = nil }.onChange(of: stable) { _, _ in quote = nil }.onChange(of: viaWrapped) { _, _ in quote = nil }.onChange(of: poolID) { _, _ in quote = nil }
-            .onChange(of: model.walletID) { _, _ in resetSession() }
-            .onChange(of: model.chainID) { _, _ in
-                resetSession(); inputID = "native"; outputID = ""; venueID = ""; amount = ""; selectDefaults()
-            }
-            .onChange(of: model.profileID) { _, _ in resetSession() }
-            .onChange(of: model.epoch) { _, _ in resetSession() }
-            .onDisappear { operation?.cancel() }
-            .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } }), onDismiss: {
-                if submission?.isApproval == true && !busy && model.ready { perform(stage: .continueApproval) }
-            }) {
-                if let preview {
-                    let isApproval = !preview.purpose.isSwap
-                    let title = isApproval ? approvalRequirement.title : L("message.dex_swap")
-                    EVMReviewView(preview: preview, reviewTitle: title,
-                                  submissionNotice: isApproval ? L("message.this_transaction_only_changes_approval_the_swap_has_not_been_6335180a") : L("message.the_swap_transaction_is_saved_verify_its_on_chain_receipt"),
-                                  returnTitle: isApproval ? L("message.return_to_swap_verify_approval_and_continue") : L("message.return_to_swap")) { hash in
-                        submission = DexSubmission(hash: hash, isApproval: isApproval, title: title)
-                        quote = nil; progress = nil; approvalStopped = false
-                    }.environmentObject(model)
-                }
-            }
+        }
+        .onAppear { selectDefaults() }
+        .onChange(of: inputID) { _, _ in clearPricing() }
+        .onChange(of: outputID) { _, _ in clearPricing() }
+        .onChange(of: amount) { _, _ in clearPricing() }
+        .onChange(of: slippage) { _, _ in clearPricing() }
     }
+
+    private var reviewPresented: Binding<Bool> {
+        Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })
+    }
+
+    private func resumeApprovalIfNeeded() {
+        if submission?.isApproval == true && !busy && model.ready { perform(stage: .continueApproval) }
+    }
+
+    @ViewBuilder private var swapReview: some View {
+        if let preview {
+            let isApproval = !preview.purpose.isSwap
+            let title = isApproval ? approvalRequirement.title : L("message.dex_swap")
+            let notice = isApproval
+                ? L("message.this_transaction_only_changes_approval_the_swap_has_not_been_6335180a")
+                : L("message.the_swap_transaction_is_saved_verify_its_on_chain_receipt")
+            let returnTitle = isApproval ? L("message.return_to_swap_verify_approval_and_continue") : L("message.return_to_swap")
+            EVMReviewView(preview: preview, reviewTitle: title, submissionNotice: notice, returnTitle: returnTitle) { hash in
+                submission = DexSubmission(hash: hash, isApproval: isApproval, title: title)
+                quote = nil
+                progress = nil
+                approvalStopped = false
+            }
+            .environmentObject(model)
+        }
+    }
+
     private func selectDefaults() {
         if outputID.isEmpty { outputID = model.tokens.first?.id ?? "native" }
         guard venueID.isEmpty else { return }

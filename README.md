@@ -6,9 +6,9 @@
 
 Track balances across networks, choose the Bitcoin outputs you spend, swap on EVM and TRON, and bridge USDT. Veil signs on your Mac and routes network requests through bundled Tor. Switch between English and Simplified Chinese without restarting.
 
-[What's new in v0.11.0](Documentation/RELEASE_NOTES/v0.11.0.md) · [Published installers](https://github.com/Ubisoft-potato/VeilWallet/releases) · [Build this version from source](#build-from-source)
+[What's new in v0.11.1](Documentation/RELEASE_NOTES/v0.11.1.md) · [Published installers](https://github.com/Ubisoft-potato/VeilWallet/releases) · [Build this version from source](#build-from-source)
 
-**v0.11.0 · Development preview · macOS 14+ · Apple Silicon.** The project has not undergone an independent security audit, Apple notarization or complete live-funds acceptance. Read the [security model](Documentation/SECURITY.md) before using it.
+**v0.11.1 · Development preview · macOS 14+ · Apple Silicon.** The project has not undergone an independent security audit, Apple notarization or complete live-funds acceptance. Read the [security model](Documentation/SECURITY.md) before using it.
 
 ![Veil Wallet portfolio with native navigation, USD valuation and local asset icons](Assets/Readme/overview.png)
 
