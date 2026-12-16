@@ -13,6 +13,8 @@ public actor LocalStore {
         public var preferences: WalletPreferences?
         public var assetBalances: [AssetBalanceSnapshot]?
         public var marketPrices: [MarketPriceSnapshot]?
+        // Mainnet txid:vout. An outpoint can appear in multiple imported wallets.
+        public var frozenBitcoinOutputs: Set<String>?
         public init() {}
     }
     private let url: URL

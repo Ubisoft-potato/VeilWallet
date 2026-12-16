@@ -6,9 +6,22 @@ public struct NativeTransferClient: Sendable {
     public let chain: Chain
     let isolation: String
     let reservedInputs: Set<String>
-    public init(transport: any PrivateRequesting, chain: Chain, isolation: String, reservedInputs: Set<String> = []) { self.transport = transport; self.chain = chain; self.isolation = isolation; self.reservedInputs = reservedInputs }
-    public func prepare(account: WalletAccount, recipient: String, amount: String, publicKey: Data? = nil, memo: String = "", gasPrice: String? = nil) async throws -> NativeTransferPlan {
+    let frozenInputs: Set<String>
+    public init(transport: any PrivateRequesting, chain: Chain, isolation: String,
+                reservedInputs: Set<String> = [], frozenInputs: Set<String> = []) {
+        self.transport = transport
+        self.chain = chain
+        self.isolation = isolation
+        self.reservedInputs = reservedInputs
+        self.frozenInputs = chain.family == .bitcoin ? frozenInputs : []
+    }
+    public func prepare(account: WalletAccount, recipient: String, amount: String, publicKey: Data? = nil, memo: String = "", gasPrice: String? = nil, bitcoinFee: BitcoinFeeChoice = .target(6), sendMax: Bool = false, bitcoinInputs: Set<UnspentOutput>? = nil) async throws -> NativeTransferPlan {
         guard NativeTransferPlan.supports(account: account, chain: chain), let profile = account.profile, MultichainCrypto.validateAddress(recipient, profile: profile) else { throw WalletError.invalid(L("message.sending_is_unsupported_for_this_address_type_or_the_recipient")) }
+        if chain.family == .bitcoin {
+            let requested = sendMax ? nil : try Ethereum.parseUnits(amount, decimals: chain.decimals)
+            return try await prepareBitcoin(account: account, profile: profile, recipient: recipient, amount: requested, choice: bitcoinFee, selected: bitcoinInputs)
+        }
+        guard !sendMax, bitcoinInputs == nil else { throw WalletError.invalid(L("message.invalid_amount")) }
         let units = try Ethereum.parseUnits(amount, decimals: chain.decimals)
         guard units > 0, units.bitWidth <= (chain.family == .cosmos ? 256 : 63) else { throw WalletError.invalid(L("message.the_send_amount_must_be_a_positive_integer_within_the")) }
         let balance = try await NativeBalanceClient(transport: transport, chain: chain, isolation: isolation).balance(account: account)
@@ -20,8 +33,8 @@ public struct NativeTransferClient: Sendable {
             guard let publicKey else { throw WalletError.invalid(L("message.cosmos_sending_requires_the_current_signing_public_key")) }
             let result = try await prepareCosmos(account: account, recipient: recipient, units: units, publicKey: publicKey, memo: memo, gasPrice: gasPrice)
             payload = result.payload; fee = result.fee; details = result.details
-        case .bitcoin, .litecoin:
-            let result = try await prepareUTXO(account: account, recipient: recipient, units: units)
+        case .litecoin:
+            let result = try await prepareLitecoin(account: account, recipient: recipient, units: units)
             payload = result.payload; fee = result.fee; details = result.details
         case .solana:
             let latest = try await rpc("getLatestBlockhash", [.object(["commitment": .string("confirmed")])])
@@ -79,16 +92,42 @@ public struct NativeTransferClient: Sendable {
     }
     public func revalidate(_ plan: NativeTransferPlan, account: WalletAccount) async throws {
         guard !plan.isExpired, plan.chainID == chain.id, plan.profileID == account.profileID, plan.sender == account.networkAddress, NativeTransferPlan.supports(account: account, chain: chain) else { throw WalletError.invalid(L("message.transfer_preview_expired_or_the_network_address_changed")) }
+        if chain.family == .bitcoin || chain.family == .litecoin {
+            let outputs = Set(plan.spentOutputs)
+            let recipient = chain.family == .litecoin ? try Litecoin.addressInfo(plan.recipient).canonicalAddress : plan.recipient
+            let mismatch = WalletError.invalid(L("message.the_native_transfer_preview_does_not_match_the_signing_data"))
+            guard plan.family == chain.family, plan.sender == plan.payload.from, recipient == plan.payload.to,
+                  String(plan.amount) == plan.payload.amount, String(plan.feeBudget) == plan.payload.fee,
+                  let change = BigUInt(plan.payload.change), (1...20).contains(outputs.count),
+                  outputs.count == plan.payload.inputs.count else { throw mismatch }
+            if let review = plan.bitcoinFee {
+                guard review.inputs.map(\.id) == plan.spentOutputs, review.change == change,
+                      zip(review.inputs, plan.payload.inputs).allSatisfy({ String($0.value) == $1.value }) else { throw mismatch }
+            }
+            guard outputs.isDisjoint(with: frozenInputs) else { throw WalletError.invalid(L("btc.coins.frozen_error")) }
+            guard outputs.isDisjoint(with: reservedInputs) else {
+                throw WalletError.invalid(L("message.another_local_transaction_reserved_an_input_in_this_preview_select"))
+            }
+            if chain.family == .bitcoin { try await verifyBitcoinNode() } else { try await verifyUTXONetwork() }
+            let sender = chain.family == .litecoin ? try Litecoin.addressInfo(plan.sender).canonicalAddress : plan.sender
+            let current = try await utxos(address: sender)
+            var total: BigUInt = 0
+            for selected in plan.payload.inputs {
+                guard let coin = current.first(where: { $0.txid == selected.txid && $0.index == selected.index }),
+                      coin.value == BigUInt(selected.value) else {
+                    throw WalletError.invalid(L("message.selected_utxos_changed_or_were_spent_rebuild_the_transaction"))
+                }
+                total += coin.value
+            }
+            guard total == plan.amount + plan.feeBudget + change else { throw mismatch }
+            guard !plan.isExpired else { throw WalletError.invalid(L("message.transfer_preview_expired_or_the_network_address_changed")) }
+            return
+        }
         if plan.contract != nil { try await TronContractClient(transport: transport, chain: chain, isolation: isolation).revalidate(plan); return }
         let balance = try await NativeBalanceClient(transport: transport, chain: chain, isolation: isolation).balance(account: account)
         guard balance >= plan.amount + plan.feeBudget else { throw WalletError.invalid(L("message.balance_changed_rebuild_the_transfer")) }
         switch chain.family {
         case .cosmos: try await revalidateCosmos(plan, account: account)
-        case .bitcoin, .litecoin:
-            let current = try await utxos(address: chain.family == .litecoin ? Litecoin.addressInfo(plan.sender).canonicalAddress : plan.sender)
-            for selected in plan.payload.inputs {
-                guard current.contains(where: { $0.txid == selected.txid && $0.index == selected.index && $0.value == BigUInt(selected.value) }) else { throw WalletError.invalid(L("message.selected_utxos_changed_or_were_spent_rebuild_the_transaction")) }
-            }
         case .solana:
             let result = try await rpc("isBlockhashValid", [.string(plan.payload.blockHash), .object(["commitment": .string("confirmed")])])
             guard result["value"] == .bool(true) else { throw WalletError.invalid(L("message.solana_blockhash_expired_rebuild_the_transaction")) }

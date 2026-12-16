@@ -16,6 +16,28 @@ include successful setup and approval transactions.
 | Stargate ETH ↔ BSC and Allbridge ETH → TRON | All three source flows passed on isolated forks, including nine local transactions, USDT debits and source GUIDs. | No cross-fork relay. No TRON source transaction. |
 | Classic native pools | All eight local cases passed deposit, synchronization, proof, withdrawal, payout and replay rejection using genuine verifier code. | Fresh history on isolated ETH and BSC chains. No TRON pools or mainnet withdrawals. |
 
+After the signing checks changed, both Stargate directions and Allbridge
+ETH to TRON passed a fresh isolated source run. Each case included the
+purchase, approval and send, for nine local transactions. The gateway
+blocked two batches. Its original diagnostic grouped invalid batch sizes,
+unknown methods and writes, so their specific cause is unknown. The gateway
+now reports those reasons separately and still rejects the entire batch.
+A fresh run on standalone ETH and BSC chains passed all eight pool cases
+again, including 16 deposit and withdrawal transactions and eight replay
+rejections.
+
+### TRON bridge preparation
+
+`TorSmoke --tron-bridge-preparation` (with the Tor bundle path as the first
+argument) verified the mainnet Allbridge quote and allowance using a public
+burn address. It simulated the exact USDT approval, built the unsigned
+transaction and revalidated its fees and execution over Tor.
+
+The isolated signing test uses a temporary vault and simulated network
+responses. It signs an allowance reset, an exact approval and the bridge
+call after a fresh quote. A reduced output is rejected before signing.
+Neither test broadcasts a TRON bridge transfer.
+
 ### Public testnet receipt checks
 
 * **Stargate Sepolia → BSC Testnet remains unverified.** The original
@@ -24,8 +46,19 @@ include successful setup and approval transactions.
   No matching GUID event was found in the checked ranges. A separate
   recipient-filtered scan of BSC Testnet blocks 142,110,879 through
   148,194,529 (122 pages) returned no qualifying USDT credit. The testnet
-  index returned HTTP 403. These results do not establish whether the message
-  was delivered. No transfer was repeated.
+  index returned HTTP 403. A follow-up scan for the GUID from 148,194,530
+  through 148,196,337 also returned no match. The original packet nonce
+  and pinned path reproduced the confirmed GUID. The destination channel
+  had reached that nonce and its stored payload hash was empty. A second
+  check on the BNB Chain testnet dataseed confirmed the balance threshold,
+  but historical state was unavailable and the log request failed with
+  RPC code -32005. An independent OnFinality check also lacked archive
+  state and returned no matching GUID in the first 67 pages through
+  block 142,320,253. A separate scan of LayerZero PacketDelivered events
+  on BSC Testnet covered blocks 142,110,879 through 148,200,278 in 122
+  pages. None of the four events returned by that provider matched the
+  complete path and nonce. RPC history may be incomplete. These observations
+  cannot prove delivery or failure. No transfer was repeated.
 * **Sepolia Uniswap V2/V3/V4 passed historical verification.** All ten
   original transactions were checked against canonical blocks using
   `ethereum-sepolia.publicnode.com` over Tor. The node rejected old balance
@@ -36,7 +69,7 @@ include successful setup and approval transactions.
 
 ### Read-only probes and build
 
-The ordinary regression suite passed 207 tests in 37 suites. Public execution
+The ordinary regression suite passed 214 tests in 37 suites. Public execution
 and fork tests are opt-in and are counted separately. The privacy boundary
 check and the ad-hoc signed macOS development build passed.
 
@@ -48,14 +81,19 @@ The Ethereum Balancer Vault was paused, the Arbitrum LFJ pair had no quote,
 and the Blast node failed through Tor for Sushi V2 and Uniswap V3. A separate
 Blast PublicNode check returned HTTP 403 for both. Four further Blast
 endpoints failed with HTTP 400, a Tor transport error, HTTP 404 and a
-second Tor transport error. The final combined chain and venue probe
-failed at chain ID verification. No
-endpoint change was applied. On Arbitrum, LFJ could not fill the full
+second Tor transport error. A combined chain and venue probe at
+81457.rpc.thirdweb.com also failed with HTTP 403 at chain ID verification.
+No endpoint change was applied. On Arbitrum, LFJ could not fill the full
 0.001 ETH or 0.00001 ETH input. A partial quote stays ineligible for signing.
 
 TRON V2 and SUN Universal Router with the explicit on-chain V2 path passed
 simulation twice. Independent token and Permit2 preparation passed without
 a quote. The SUN smart route service returned HTTP 403 on both attempts.
+A subsequent run with `--dex-ids tron --tron-recovery` reproduced that
+denial and passed a full simulation using the on-chain V2 alternative.
+The service and the alternative have separate results. The alternative
+keeps the SUN Universal Router, spender and slippage. The app labels it
+at quote and review time. No TRON mainnet transaction was signed.
 
 The initial Ethereum fork returned control or RPC errors. The successful
 Ethereum cases used a new fork through Ethereum PublicNode over Tor.
@@ -135,6 +173,7 @@ Keep that process running. In another terminal, use the exact
 `VEIL_PROTOCOL_PORTS` path it prints:
 
 ~~~bash
+node Tools/ProtocolAcceptance/check-fork-reads.cjs
 VEIL_PROTOCOL_PORTS=.build/ProtocolAcceptance/fork-run-REPLACE/ports.json \
   ./Scripts/swift.sh test --filter ProtocolExecutionTests
 VEIL_PROTOCOL_PORTS=.build/ProtocolAcceptance/fork-run-REPLACE/ports.json \
@@ -299,8 +338,20 @@ scan continues from the first unchecked block. The recheck accepts
 `VEIL_STARGATE_SCAN_FROM` as an inclusive decimal block height for resuming
 a search. A scan that stops at its time or page limit cannot establish
 non-delivery. The app's recent search remains limited to 2,000 blocks.
-Verification requires a canonical destination event matching the source
-GUID, chain, recipient and minimum amount, plus a balance increase. Missing
+When there is no recent match, it can recheck a saved destination hash
+bound to the same source. All canonical receipt checks still apply.
+Set `VEIL_STARGATE_ARCHIVE_FIRST=1` to try the historical lookup before
+the first page. With a matching diagnostic, `VEIL_STARGATE_PACKET_CHECK=1`
+recomputes the GUID from the path and nonce and reads the destination
+channel state. With `VEIL_STARGATE_PACKET_SCAN=1` the runner also searches
+the [LayerZero endpoint events](https://github.com/LayerZero-Labs/LayerZero-v2/blob/main/packages/layerzero-v2/evm/protocol/contracts/interfaces/ILayerZeroEndpointV2.sol)
+and matches the complete source path, nonce and receiver locally. It uses
+the resulting transaction hash only as a candidate. A cleared payload
+cannot establish delivery.
+Stargate verification binds both pools to the catalog, checks the source
+debit at shared precision, and requires an exact match between the net
+amount in OFTSent and the OFTReceived credit after decimal conversion.
+The test also verifies the GUID, chain, recipient, minimum and balance gain. Missing
 archive data or an unrelated balance change can leave delivery unverified.
 
 Public testnet transaction hashes and execution journals remain beneath ignored

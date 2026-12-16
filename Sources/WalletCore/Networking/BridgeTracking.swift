@@ -13,11 +13,21 @@ extension BridgeClient {
               let amount = BigUInt(record.amount), amount > 0, amount.bitWidth <= 128,
               let minimum = BigUInt(record.minimumDestination), minimum > 0, minimum.bitWidth <= 256 else { throw WalletError.invalid(L("message.invalid_bridge_activity_metadata")) }
         let from = try endpoint(source.networkID), to = try endpoint(destination.networkID)
+        if source.bridgeProtocol == .stargateV2 {
+            guard BridgeEndpoint.same(record.sourceOFT, source.contract, chain: from.chain),
+                  BridgeEndpoint.same(record.destinationOFT, destination.contract, chain: to.chain) else {
+                throw WalletError.invalid(L("message.invalid_bridge_activity_metadata"))
+            }
+        }
         var record = record
         if let previous = record.verifiedSourceHash, previous.lowercased() != sourceHash.lowercased() {
             record.guid = nil
             record.destinationHash = nil
         }
+        // Only a candidate previously bound to this source may be reused
+        // when a pending delivery ages out of the recent log window.
+        let savedCandidate = record.verifiedSourceHash?.lowercased() == sourceHash.lowercased() && record.guid != nil
+            ? record.destinationHash : nil
         record.invalidateDelivery()
         guard let sourceReceipt = try await receipt(sourceHash, endpoint: from) else { return .init(record: record, label: L("message.source_confirmation_pending")) }
         let sender = source.bridgeProtocol == .allbridgeOFT ? source.contract : record.sender
@@ -25,6 +35,21 @@ extension BridgeClient {
         let sent = try Self.eventLog(sourceReceipt, topic: topic, contract: record.sourceOFT, network: source.networkID)
         guard sent.topics.count == 3, sent.topics[2].lowercased() == (try BridgeEndpoint.word(sender, networkID: source.networkID)).lowercased(), sent.data.count == 96,
               BigUInt(sent.data.prefix(32)) == BigUInt(destination.endpointID), BigUInt(sent.data[32..<64]) > 0, BigUInt(sent.data[32..<64]) <= amount, BigUInt(sent.data.suffix(32)) > 0 else { throw WalletError.invalid(L("message.the_source_oft_event_does_not_match_the_approved_route")) }
+        // Stargate removes dust at the six shared decimals. OFTSent reports
+        // the net amount in source units, even when the target has 18 decimals.
+        let expected: BigUInt?
+        if source.bridgeProtocol == .stargateV2 {
+            let step = BigUInt(10).power(source.decimals - 6)
+            let net = BigUInt(sent.data.suffix(32))
+            let converted = try Self.convert(net, from: source.decimals, to: destination.decimals)
+            guard BigUInt(sent.data[32..<64]) == amount - amount % step,
+                  net % step == 0, converted >= minimum else {
+                throw WalletError.invalid(L("message.the_source_oft_event_does_not_match_the_approved_route"))
+            }
+            expected = converted
+        } else {
+            expected = nil
+        }
         let guid = sent.topics[1].lowercased()
         guard BigUInt(try Data(strictHex: guid)) > 0 else { throw WalletError.invalid(L("message.invalid_bridge_event_topic")) }
         if let existing = record.guid, existing != guid { throw WalletError.invalid(L("message.the_bridge_guid_changed")) }; record.guid = guid
@@ -32,7 +57,7 @@ extension BridgeClient {
         let candidate: String?
         if searchRecent {
             guard case .evm(let rpc) = to else { throw WalletError.invalid(L("message.unsupported_bridge_protocol")) }
-            candidate = try await recentDelivery(rpc: rpc, contract: record.destinationOFT, guid: guid)
+            candidate = try await recentDelivery(rpc: rpc, contract: record.destinationOFT, guid: guid) ?? savedCandidate
         } else {
             candidate = destinationHash ?? record.destinationHash
         }
@@ -44,8 +69,12 @@ extension BridgeClient {
         let received = try Self.eventLog(destinationReceipt, topic: Self.event("OFTReceived(bytes32,uint32,address,uint256)"), contract: record.destinationOFT, network: destination.networkID)
         guard received.topics.count == 3, received.topics[1].lowercased() == guid,
               received.topics[2].lowercased() == (try BridgeEndpoint.word(record.recipient, networkID: destination.networkID)).lowercased(), received.data.count == 64,
-              BigUInt(received.data.prefix(32)) == BigUInt(source.endpointID), BigUInt(received.data.suffix(32)) >= minimum else { throw WalletError.invalid(L("message.destination_event_guid_recipient_or_amount_does_not_match")) }
-        record.receivedAmount = String(BigUInt(received.data.suffix(32)))
+              BigUInt(received.data.prefix(32)) == BigUInt(source.endpointID) else { throw WalletError.invalid(L("message.destination_event_guid_recipient_or_amount_does_not_match")) }
+        let credit = BigUInt(received.data.suffix(32))
+        guard credit >= minimum, expected == nil || expected == credit else {
+            throw WalletError.invalid(L("message.destination_event_guid_recipient_or_amount_does_not_match"))
+        }
+        record.receivedAmount = String(credit)
         record.destinationVerified = true
         return .init(record: record, label: L("message.bridge_receipt_verified"))
     }

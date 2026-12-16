@@ -59,6 +59,13 @@ POSTs require explicit read classification. The transport never queues signed br
 
 The optional BTC and Aptos balance services require an explicit saved selection per network. A service can link addresses queried through it and can misreport balances even after passing identity checks. Only portfolio reads use that selection. Saving the regular RPC clears it. Cached balances are keyed to the service used. The Ethereum recovery control changes the full Ethereum RPC, including transaction requests.
 
+Bitcoin coin control queries the selected transaction RPC for the current
+address. Only the freeze list (mainnet outpoints) is saved to encrypted local
+settings. Selection and estimates live in the open send sheet. Freezes block
+new uses of an output, including spending change for CPFP. A freeze does
+not invalidate a prior signature, follow the seed to another Mac, or
+prove that an output remains unspent.
+
 ### Monero exception
 
 [MONERO.md](MONERO.md) documents fixed local Digest RPC plus an official monero-wallet-rpc process using SOCKS4a to a v3 onion daemon. Kernel sandbox rules deny network/Mach access except local wallet RPC inbound and the selected Tor port outbound; no-dns is enabled. No remote wallet RPC, scan-key upload or direct fallback exists. Secrets cross local RPC and encrypted cache only. Same-user malware remains outside protection. Source checks, proxy forwarding and kernel-port tests do not constitute a full packet-capture audit.

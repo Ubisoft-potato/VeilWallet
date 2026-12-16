@@ -15,6 +15,7 @@ public struct TronDexQuote: Sendable {
     public let amountIn: BigUInt; public let amountOut: BigUInt; public let minimumOut: BigUInt
     public let slippageBPS: UInt32; public let deadline: BigUInt; public let quotedAt: Date
     public let hops: [TronDexHop]; public let invocation: TronInvocation
+    public internal(set) var usedOnChainFallback = false
     public var isExpired: Bool { !(0...90).contains(Date().timeIntervalSince(quotedAt)) || !TronSwapTiming.hasTime(deadline: deadline) }
 }
 public struct SunRouteUnavailable: LocalizedError, Sendable {
@@ -37,7 +38,7 @@ public struct TronDexClient: Sendable {
     static let allBalance = String(BigUInt(1) << 255)
     static let stableFlags: [String: String] = ["usdd202pool": "65792", "2pool": "131328", "2pooltusdusdt": "196864", "old3pool": "262400", "oldusdcpool": "69632", "usdc2pooltusdusdt": "135168", "usdd2pooltusdusdt": "200704", "usdj2pooltusdusdt": "266240"]
 
-    public func quote(sender: String, input: Token?, output: Token?, amount: String, slippageBPS: UInt32 = 50, mode: TronDexMode = .smart, localV2Path: Bool = false) async throws -> TronDexQuote {
+    public func quote(sender: String, input: Token?, output: Token?, amount: String, slippageBPS: UInt32 = 50, mode: TronDexMode = .smart, localV2Path: Bool = false, allowOnChainFallback: Bool = false) async throws -> TronDexQuote {
         _ = try TronNetwork.genesis(for: client.chain)
         guard TronAddress.validate(sender), (1...1000).contains(slippageBPS), input?.contract != output?.contract else { throw WalletError.invalid(L("message.invalid_tron_swap_network_assets_or_slippage")) }
         guard mode == .v2 || client.chain.id == TronAddress.chainID else { throw WalletError.invalid(L("tron.unsupported_test_route")) }
@@ -49,7 +50,23 @@ public struct TronDexClient: Sendable {
         guard units > 0, units.bitWidth <= 128 else { throw WalletError.invalid(L("message.tron_swap_amount_out_of_range")) }
         let outputAmount: BigUInt
         var hops: [TronDexHop]
-        if mode == .v2 || localV2Path {
+        let candidate: (amount: BigUInt, hops: [TronDexHop])?
+        if mode == .smart && !localV2Path {
+            do {
+                candidate = try await smartQuote(input: input?.contract ?? Self.native, output: output?.contract ?? Self.native, units: units, slippage: slippageBPS)
+            } catch let unavailable as SunRouteUnavailable {
+                // Only a denied route-service request permits this alternative.
+                // Never retry the service, change spender or mask unsafe quotes.
+                guard allowOnChainFallback, case .http(403) = unavailable.reason else { throw unavailable }
+                try Task.checkCancellation()
+                candidate = nil
+            }
+        } else {
+            candidate = nil
+        }
+        if let candidate {
+            outputAmount = candidate.amount; hops = candidate.hops
+        } else {
             let deployment = try TronNetwork.v2Deployment(client.chain.id)
             let factory = try await reads.address(deployment.router, "factory()")
             guard factory == deployment.factory, try await reads.address(deployment.router, "WETH()") == deployment.wrapped else { throw WalletError.invalid(L("message.sunswap_v2_router_deployment_mismatch")) }
@@ -66,9 +83,6 @@ public struct TronDexClient: Sendable {
                 if input == nil { hops.insert(.init(from: Self.native, to: deployment.wrapped, version: "wtrx", fee: 0, parameters: nil), at: 0) }
                 if output == nil { hops.append(.init(from: deployment.wrapped, to: Self.native, version: "wtrx", fee: 0, parameters: nil)) }
             }
-        } else {
-            let candidate = try await smartQuote(input: input?.contract ?? Self.native, output: output?.contract ?? Self.native, units: units, slippage: slippageBPS)
-            outputAmount = candidate.amount; hops = candidate.hops
         }
         if mode == .smart {
             try await reads.verify(Self.universalRouter); try await reads.verify(Self.permit2)
@@ -80,7 +94,8 @@ public struct TronDexClient: Sendable {
         let now = BigUInt(max(0, Int(Date().timeIntervalSince1970)))
         let deadline = now + TronSwapTiming.quoteLifetime
         let invocation = try Self.invocation(mode: mode, sender: sender, input: input, output: output, amount: units, minimum: minimum, deadline: deadline, hops: hops)
-        return TronDexQuote(mode: mode, chainID: client.chain.id, sender: sender, input: input, output: output, amountIn: units, amountOut: outputAmount, minimumOut: minimum, slippageBPS: slippageBPS, deadline: deadline, quotedAt: Date(), hops: hops, invocation: invocation)
+        return TronDexQuote(mode: mode, chainID: client.chain.id, sender: sender, input: input, output: output, amountIn: units, amountOut: outputAmount, minimumOut: minimum, slippageBPS: slippageBPS, deadline: deadline, quotedAt: Date(), hops: hops, invocation: invocation,
+                            usedOnChainFallback: mode == .smart && !localV2Path && candidate == nil)
     }
     public func needsApproval(_ quote: TronDexQuote, sender: String) async throws -> Bool {
         try await approvalRequirement(quote, sender: sender) != .none

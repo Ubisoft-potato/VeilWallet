@@ -104,10 +104,16 @@ struct SettingsView: View {
                                 } else if let preset = Chain.defaults.first(where: { $0.id == model.chainID }) {
                                     Button(L("network.fill_default")) { rpc = preset.rpcURL }.disabled(rpc == preset.rpcURL)
                                 }
+                                if model.chain.family == .bitcoin, let preset = model.chain.alternateBalanceURL {
+                                    Button(L("btc.fill_provider")) { rpc = preset }.disabled(rpc == preset)
+                                }
                                 if rpc != model.chain.rpcURL {
                                     Button(L("network.undo_endpoint")) { rpc = model.chain.rpcURL }
                                 }
                             }.controlSize(.small).disabled(model.busy)
+                            if model.chain.family == .bitcoin {
+                                Text(L("btc.provider_scope")).font(.callout).foregroundStyle(.secondary)
+                            }
                             EndpointCheck(chain: model.chain, endpoint: rpc)
                         }
                         }
@@ -136,30 +142,15 @@ struct SettingsView: View {
         }.onAppear { rpc = model.chain.rpcURL }.onChange(of: rpc) { _, _ in message = nil }.onChange(of: model.chainID) { _, _ in rpc = model.chain.rpcURL; message = nil }
     }
     private func saveRPC() {
-        do {
-            guard let url = URL(string: rpc) else { throw WalletError.invalid(L("message.invalid_url")) }
-            if model.chain.family == .monero { _ = try MoneroNode.validate(rpc); model.monero.stop() }
-            else { try PrivateRequest.validate(url) }
-            guard let i = model.local.chains.firstIndex(where: { $0.id == model.chainID }) else { return }
-            let old = model.local.chains[i], session = model.epoch
-            var selected = old
-            selected.selectRPC(rpc)
-            model.local.chains[i] = selected
-            model.busy = true
-            Task {
-                defer { if session == model.epoch { model.busy = false } }
-                do {
-                    try await model.saveLocal()
-                    guard session == model.epoch, model.chainID == selected.id else { return }
-                    model.selectionChanged()
-                    message = L("message.endpoint_saved_locally")
-                } catch {
-                    guard session == model.epoch, let index = model.local.chains.firstIndex(of: selected) else { return }
-                    model.local.chains[index] = old
-                    model.error = error.localizedDescription
-                }
+        let endpoint = rpc, chain = model.chain, session = model.epoch
+        Task {
+            do {
+                try await model.persistEndpoint(endpoint, replacing: chain)
+                if session == model.epoch { message = L("message.endpoint_saved_locally") }
+            } catch {
+                if session == model.epoch { model.error = error.localizedDescription }
             }
-        } catch { model.error = error.localizedDescription }
+        }
     }
     private func addChain() {
         do {
@@ -212,12 +203,35 @@ struct DiscoverView: View {
     }
 }
 
+@MainActor extension AppModel {
+    func persistEndpoint(_ endpoint: String, replacing old: Chain) async throws {
+        guard unlocked, !busy, chain == old, let index = local.chains.firstIndex(of: old),
+              let url = URL(string: endpoint) else { throw WalletError.invalid(L("message.invalid_endpoint_address")) }
+        if old.family == .monero { _ = try MoneroNode.validate(endpoint); monero.stop() }
+        else { try PrivateRequest.validate(url) }
+        let session = epoch
+        var selected = old
+        selected.selectRPC(endpoint)
+        busy = true
+        defer { if session == epoch { busy = false } }
+        local.chains[index] = selected
+        do { try await saveLocal() }
+        catch {
+            if session == epoch, let current = local.chains.firstIndex(of: selected) { local.chains[current] = old }
+            throw error
+        }
+        guard session == epoch, chain == selected else { throw WalletError.locked }
+        selectionChanged()
+    }
+}
+
 /// Checks the draft endpoint without persisting it or using a wallet address.
 struct EndpointCheck: View {
     let chain: Chain
     @EnvironmentObject private var model: AppModel
     let endpoint: String
     var cooling = false
+    var acceptBitcoin: (() -> Void)?
     @ViewState private var task: Task<Void, Never>?
     @ViewState private var result: String?
     @ViewState private var failure: String?
@@ -233,13 +247,16 @@ struct EndpointCheck: View {
             }
             if let failure { Text(failure).foregroundStyle(.orange) }
             else if let result { Text(result).foregroundStyle(Color.veilGreen) }
-            else { Text(L("network.test_detail")).foregroundStyle(.secondary) }
+            else { Text(chain.family == .bitcoin ? L("btc.test_detail") : L("network.test_detail")).foregroundStyle(.secondary) }
         }.font(.system(size: 12))
         .onChange(of: endpoint) { _, _ in reset() }
         .onChange(of: chain) { _, _ in reset() }
         .onChange(of: model.networkSessionReady) { _, _ in reset() }
         .onChange(of: model.epoch) { _, _ in reset() }
         .onDisappear { reset() }
+        if let acceptBitcoin, result != nil, chain.family == .bitcoin, endpoint == chain.alternateBalanceURL {
+            Button(L("btc.coins.switch_node"), action: acceptBitcoin).disabled(!model.ready)
+        }
     }
     private func reset() { task?.cancel(); task = nil; result = nil; failure = nil }
     private func check() {
@@ -252,6 +269,13 @@ struct EndpointCheck: View {
             let start = ContinuousClock.now
             do {
                 let transport = TorTransport(gate: gate), isolation = UUID().uuidString
+                if draft.family == .bitcoin {
+                    let rates = try await NativeTransferClient(transport: transport, chain: draft, isolation: isolation).bitcoinFeeEstimates()
+                    guard !Task.isCancelled, model.networkSessionReady, model.epoch == session else { return }
+                    guard let rate = rates[6] else { throw WalletError.invalid(L("btc.rate_unavailable", 6)) }
+                    result = L("btc.test_pass", rate)
+                    return
+                }
                 if draft.isEVM {
                     try await RPCClient(transport: transport, chain: draft, isolation: isolation).verifyChain()
                 } else {

@@ -644,6 +644,8 @@ private struct InteractionFrames: PreferenceKey {
         }
         try require(state.count == 8, L("message.all_six_wrapped_buttons_respond_independently_once"))
         checks.append("action flow: six independent clicks, wraps at 360 pt viewport, no overflow")
+        try checkBitcoinCoins()
+        checks.append("BTC coin selection, empty manual state, bulk selection, frozen inputs, refresh and reset")
         try checkFormControls()
         checks.append("form controls: padding focus, multiline editing, secure input, typed selections and disabled actions")
         try checkClipboardFeedback()
@@ -656,6 +658,53 @@ private struct InteractionFrames: PreferenceKey {
         let report: [String: Any] = ["version": "0.10.1", "networkStarted": false, "vaultOpened": false, "nativePointerEvents": true, "checks": checks, "passed": true]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: destination, options: .atomic)
     }
+    private final class CoinFixture: ObservableObject {
+        @Published var selection: Set<UnspentOutput>?
+        @Published var inventory: BitcoinCoins?
+        var finished = false
+    }
+    private struct CoinControls: View {
+        @ObservedObject var state: CoinFixture
+        var body: some View {
+            SheetFrame(title: L("btc.coins.title"), subtitle: L("btc.coins.scope"), width: 650) {
+                BitcoinCoinPicker(inventory: $state.inventory, selection: $state.selection, recipient: "",
+                                  amount: nil, rate: nil, done: { state.finished = true },
+                                  probe: { "coins.row." + String($0.index) })
+            }
+        }
+    }
+    private static func checkBitcoinCoins() throws {
+        let state = CoinFixture(), geometry = Geometry(), model = AppModel(previewMode: true)
+        guard let chain = Chain.defaults.first(where: { $0.family == .bitcoin }) else { throw WalletError.networkBlocked }
+        model.chainID = chain.id
+        let rows = (0..<3).map { i in
+            UnspentOutput(txid: String(repeating: "a", count: 64), index: UInt32(i),
+                          value: BigUInt(4000 - 500 * i), confirmed: true)
+        }
+        state.inventory = BitcoinCoins(outputs: rows, reserved: [], frozen: [rows[2].id])
+        let (window, host) = makeHost(CoinControls(state: state).environmentObject(model),
+                                      size: NSSize(width: 670, height: 830), geometry: geometry)
+        defer { window.orderOut(nil) }
+        func tap(_ id: String) throws { try click(try frame("coins." + id, in: geometry), host: host) }
+        try tap("row.0")
+        try require(state.selection == [rows[0]], "coins.single")
+        try tap("row.0")
+        try tap("done")
+        try require(state.selection == [] && !state.finished, "coins.empty")
+        try tap("batch")
+        try require(state.selection == [rows[0], rows[1]], "coins.skipFrozen")
+        state.inventory = BitcoinCoins(outputs: [rows[0], rows[2]], reserved: [], frozen: [rows[2].id])
+        settle(host)
+        try tap("done")
+        try require(!state.finished, "coins.changed")
+        try tap("drop")
+        try require(state.selection == [rows[0]], "coins.drop")
+        try tap("reset")
+        try require(state.selection == nil, "coins.automatic")
+        try tap("done")
+        try require(state.finished, "coins.accept")
+    }
+
     private struct FormControls: View {
         @ObservedObject var state: Fixture
         @ViewState private var secret = ""

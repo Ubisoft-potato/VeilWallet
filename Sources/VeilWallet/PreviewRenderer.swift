@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import ImageIO
+import BigInt
 import WalletCore
 
 // Render only our own hierarchy with public BIP39 test vectors, without disk vault access or networking.
@@ -9,6 +10,33 @@ import WalletCore
     static func render(to destination: URL) throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let model = AppModel(previewMode: true)
+        if CommandLine.arguments.contains("--bitcoin-send-only") {
+            guard let bitcoin = Chain.defaults.first(where: { $0.family == .bitcoin }) else { throw WalletError.networkBlocked }
+            model.chainID = bitcoin.id
+            model.profileID = "btc.segwit"
+            if CommandLine.arguments.contains("--zh") {
+                WalletLocalization.useInMemoryLanguagePreferencesForVerification(.simplifiedChinese)
+            }
+            try capture(NativeSendView().environmentObject(model), to: destination, size: NSSize(width: 670, height: 780))
+            let rows = [365000, 201540, 75210, 16591, 8250, 432, 0].enumerated().map { i, amount in
+                UnspentOutput(txid: String(repeating: String(i + 1), count: 64), index: UInt32(i),
+                              value: BigUInt(amount), confirmed: i != 2)
+            }
+            let coins = BitcoinCoins(outputs: rows, reserved: [rows[3].id], frozen: [rows[1].id])
+            let picker = SheetFrame(title: L("btc.coins.title"), subtitle: L("message.public_test_vector_ui_preview"), width: 650) {
+                BitcoinCoinPicker(inventory: .constant(coins), selection: .constant([rows[0], rows[4]]),
+                                  recipient: "", amount: nil, rate: nil, done: {})
+            }
+            try capture(picker.environmentObject(model), to: destination.deletingPathExtension().appendingPathExtension("coins.png"),
+                        size: NSSize(width: 670, height: 810))
+            let recovery = SheetFrame(title: L("btc.coins.title"), subtitle: L("message.public_test_vector_ui_preview"), width: 650) {
+                BitcoinCoinPicker(inventory: .constant(nil), selection: .constant(nil), recipient: "", amount: nil,
+                                  rate: nil, done: {}, readFailure: L("btc.genesis_limited", 4))
+            }
+            try capture(recovery.environmentObject(model), to: destination.deletingPathExtension().appendingPathExtension("recovery.png"),
+                        size: NSSize(width: 670, height: 810))
+            return
+        }
         try capture(UnlockView().environmentObject(model), to: destination.deletingLastPathComponent().appendingPathComponent("unlock-language-preview.png"), size: NSSize(width: 1240, height: 820))
         let accounts = try MultichainCrypto.deriveAccounts(phrase: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
         let example = WalletSummary(name: L("message.public_test_vector_ui_preview"), address: accounts[0].address, kind: .mnemonic, accounts: accounts)

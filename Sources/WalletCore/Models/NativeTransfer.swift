@@ -31,7 +31,9 @@ public struct NativeTransferPlan: Sendable {
     public let contract: TronInvocation?
     public let swap: TronDexQuote?
     public let bridge: BridgeQuote?
-    init(chainID: UInt64, profileID: String, family: NetworkFamily, sender: String, recipient: String, amount: BigUInt, feeBudget: BigUInt, preparedAt: Date, details: [String], payload: NativeTransferPayload, unsigned: String, contract: TronInvocation? = nil, swap: TronDexQuote? = nil, bridge: BridgeQuote? = nil) {
+    public let bitcoinFee: BitcoinFeeSummary?
+    init(chainID: UInt64, profileID: String, family: NetworkFamily, sender: String, recipient: String, amount: BigUInt, feeBudget: BigUInt, preparedAt: Date, details: [String], payload: NativeTransferPayload, unsigned: String, contract: TronInvocation? = nil, swap: TronDexQuote? = nil, bridge: BridgeQuote? = nil, bitcoinFee: BitcoinFeeSummary? = nil) {
+        self.bitcoinFee = bitcoinFee
         self.chainID = chainID; self.profileID = profileID; self.family = family; self.sender = sender; self.recipient = recipient; self.amount = amount; self.feeBudget = feeBudget; self.preparedAt = preparedAt; self.details = details; self.payload = payload; self.unsigned = unsigned; self.contract = contract; self.swap = swap
         self.bridge = bridge
     }

@@ -9,8 +9,6 @@ const { spawn } = require('node:child_process');
 
 const root = path.resolve(__dirname, '../..');
 const tools = path.join(root, '.build/ProtocolAcceptance');
-const { SocksProxyAgent } = require(path.join(tools, 'node_modules/socks-proxy-agent'));
-const directory = fs.mkdtempSync(path.join(tools, 'fork-run-'));
 const children = [];
 const methods = new Set([
   'eth_chainId', 'eth_blockNumber', 'eth_getBlockByNumber', 'eth_getBlockByHash',
@@ -24,10 +22,6 @@ const endpoints = new Map([[1, 'https://ethereum-rpc.publicnode.com'], [56, 'htt
 function stop() {
   for (const child of children) child.kill('SIGTERM');
 }
-process.on('SIGINT', () => { stop(); process.exit(130); });
-process.on('SIGTERM', () => { stop(); process.exit(143); });
-process.on('exit', stop);
-
 async function freePort() {
   const listener = net.createServer();
   await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
@@ -36,12 +30,27 @@ async function freePort() {
   return port;
 }
 
+// Diagnostics cross a process boundary. Never forward raw socket errors,
+// request data or untrusted provider messages to the fork or its logs.
+function readFailure(error) {
+  if (/^RPC HTTP status [0-9]{3}$/.test(error.message)) return error.message;
+  if (['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED'].includes(error.code)) return error.code;
+  if (['Tor RPC timeout', 'RPC response too large', 'Public RPC writes are prohibited',
+       'Invalid fork batch size', 'RPC method outside read allowlist'].includes(error.message)) return error.message;
+  return 'Fork gateway read failed';
+}
+
 function forwarded(url, agent, body) {
   return new Promise((resolve, reject) => {
     const request = https.request(url, {
       method: 'POST', agent,
       headers: { 'content-type': 'application/json', 'content-length': body.length }
     }, response => {
+      if (response.statusCode !== 200) {
+        reject(new Error('RPC HTTP status ' + response.statusCode));
+        response.destroy();
+        return;
+      }
       const chunks = [];
       let count = 0;
       response.on('data', chunk => {
@@ -49,10 +58,7 @@ function forwarded(url, agent, body) {
         if (count > 16 * 1024 * 1024) request.destroy(new Error('RPC response too large'));
         else chunks.push(chunk);
       });
-      response.on('end', () => {
-        if (response.statusCode !== 200) reject(new Error('RPC HTTP status ' + response.statusCode));
-        else resolve(Buffer.concat(chunks));
-      });
+      response.on('end', () => resolve(Buffer.concat(chunks)));
       response.on('error', reject);
     });
     request.setTimeout(90000, () => request.destroy(new Error('Tor RPC timeout')));
@@ -61,7 +67,32 @@ function forwarded(url, agent, body) {
   });
 }
 
+async function readBatch(id, batch, read, disconnected) {
+  if (batch.length === 0 || batch.length > 100) throw new Error('Invalid fork batch size');
+  if (batch.some(item => !methods.has(item?.method))) {
+    // Reject the entire batch. Distinguish known writes from unknown methods
+    // without echoing untrusted strings, arguments or provider diagnostics.
+    const write = batch.some(item => ['eth_sendTransaction', 'eth_sendRawTransaction'].includes(item?.method));
+    throw new Error(write ? 'Public RPC writes are prohibited' : 'RPC method outside read allowlist');
+  }
+  try {
+    return await read();
+  } catch (error) {
+    // A stale keep-alive connection can close during an Anvil read.
+    // Retry the already validated batch once on the same Tor agent.
+    if (!['ECONNRESET', 'EPIPE'].includes(error.code) || disconnected()) throw error;
+    console.error('Retrying fork read', id, batch[0].method, error.code);
+    return read();
+  }
+}
+
 async function main() {
+  const { SocksProxyAgent } = require(path.join(tools, 'node_modules/socks-proxy-agent'));
+  const directory = fs.mkdtempSync(path.join(tools, 'fork-run-'));
+  process.on('SIGINT', () => { stop(); process.exit(130); });
+  process.on('SIGTERM', () => { stop(); process.exit(143); });
+  process.on('exit', stop);
+
   const socks = await freePort();
   const dataDirectory = path.join(directory, 'tor');
   fs.mkdirSync(dataDirectory, { mode: 0o700 });
@@ -93,10 +124,8 @@ async function main() {
       const body = Buffer.concat(chunks);
       const parsed = JSON.parse(body);
       const batch = Array.isArray(parsed) ? parsed : [parsed];
-      if (batch.length === 0 || batch.length > 100 || batch.some(item => !methods.has(item.method))) throw new Error('Public RPC writes are prohibited');
-      // A successful chain ID probe alone does not establish historical state
-      // availability. Record only method names and numeric failure codes.
-      const result = await forwarded(endpoints.get(id), agents.get(id), body);
+      const result = await readBatch(id, batch, () => forwarded(endpoints.get(id), agents.get(id), body), () => response.destroyed);
+      // Never include RPC parameters or provider messages in diagnostics.
       const decoded = JSON.parse(result);
       for (const item of Array.isArray(decoded) ? decoded : [decoded]) {
         if (Number.isInteger(item?.error?.code)) {
@@ -106,9 +135,10 @@ async function main() {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(result);
     } catch (error) {
-      console.error(/^RPC HTTP status [0-9]{3}$/.test(error.message) ? error.message : 'Fork gateway read failed');
+      const message = readFailure(error);
+      console.error(message);
       response.writeHead(502, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ error: { code: -32000, message: error.message } }));
+      response.end(JSON.stringify({ error: { code: -32000, message } }));
     }
   });
   await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve));
@@ -147,7 +177,8 @@ async function main() {
   process.stdin.resume();
 }
 
-main().catch(error => {
+module.exports = { readFailure, readBatch };
+if (require.main === module) main().catch(error => {
   console.error(error.message);
   stop();
   process.exitCode = 1;

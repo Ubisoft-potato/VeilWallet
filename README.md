@@ -54,6 +54,8 @@ TRON prepares required approvals before fetching the final price quote. It check
 
 Transactions stay in an encrypted local queue and archive. Supported tools include same-payload manual rebroadcast, EVM nonce queues/speed-up/cancellation and transparent BTC/LTC RBF/single-level CPFP. Unknown broadcast results retain their original hash; the app does not automatically repeat a payment.
 
+[Bitcoin coin control](Documentation/TRANSFERS.md#bitcoin-utxo-selection) lets you inspect, select or freeze individual outputs, compare fees and change, and review every input before signing. Manual Max uses only the selected outputs.
+
 [Transaction management](Documentation/TRANSACTIONS.md) · [Transfer support](Documentation/TRANSFERS.md) · [Bridges and privacy pools](Documentation/BRIDGES_PRIVACY.md)
 
 [Protocol execution acceptance](Documentation/PROTOCOL_ACCEPTANCE.md) separates actual public Nile swaps, ETH/BSC fork swaps, local privacy-pool execution and bridge-source sends from outstanding public bridge delivery and production-funds validation.

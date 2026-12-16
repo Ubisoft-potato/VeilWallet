@@ -262,11 +262,11 @@ import BigInt
             else { try await refreshNativeActivity(activity, operation: operation) }
         } catch { if operation == epoch { self.error = error.localizedDescription } }
     }
-    func prepareNative(recipient: String, amount: String, memo: String = "", gasPrice: String? = nil) async throws -> NativeTransferPlan {
+    func prepareNative(recipient: String, amount: String, memo: String = "", gasPrice: String? = nil, bitcoinFee: BitcoinFeeChoice = .target(6), sendMax: Bool = false, bitcoinInputs: Set<UnspentOutput>? = nil) async throws -> NativeTransferPlan {
         guard ready, let wallet, let account, canSendCurrentAccount else { throw WalletError.locked }
         try ensureNativeAccountAvailable()
         let publicKey = [.aptos, .cosmos].contains(chain.family) ? try await vault.signingPublicKey(walletID: wallet.id, profileID: account.profileID) : nil
-        return try await nativeClient().prepare(account: account, recipient: recipient, amount: amount, publicKey: publicKey, memo: memo, gasPrice: gasPrice)
+        return try await nativeClient().prepare(account: account, recipient: recipient, amount: amount, publicKey: publicKey, memo: memo, gasPrice: gasPrice, bitcoinFee: bitcoinFee, sendMax: sendMax, bitcoinInputs: bitcoinInputs)
     }
     func prepareMonero(recipient: String, amount: String, password: String) async throws -> MoneroProposal {
         guard ready, let walletID, chain.family == .monero, canSendCurrentAccount else { throw WalletError.invalid(L("message.finish_scanning_this_xmr_wallet_locally_first")) }
@@ -308,6 +308,9 @@ import BigInt
             try plan.validateTronSwapTiming()
         }
         try checkExecution()
+        if chain.family == .bitcoin, !Set(plan.spentOutputs).isDisjoint(with: frozenBitcoinOutputs) {
+            throw WalletError.invalid(L("btc.coins.frozen_error"))
+        }
         guard Set(plan.spentOutputs).isDisjoint(with: reservedUTXOInputs) else { throw WalletError.invalid(L("message.another_local_transaction_reserved_an_input_in_this_preview_select")) }
         let signed = try await vault.signNative(plan: plan, walletID: wallet.id, password: password)
         try checkExecution()

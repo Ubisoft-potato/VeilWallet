@@ -6,7 +6,10 @@ public struct UTXOManagementPreview: Sendable {
     public let original: TransactionArchive
     public let groupID: UUID
     public let action: TransactionAction
-    public let rate: BigUInt
+    public let rateText: String
+    // Whole-unit ceiling for existing callers. Always revalidate the exact rate.
+    public var rate: BigUInt { (milliRate + 999) / 1000 }
+    let milliRate: BigUInt
     public let minimumFee: BigUInt
     public var isExpired: Bool { plan.isExpired }
 }
@@ -14,7 +17,24 @@ public extension NativeTransferClient {
     func prepareUTXOManagement(archive: TransactionArchive, record: TransactionRecord, action: TransactionAction, rateText: String) async throws -> UTXOManagementPreview {
         try archive.validate()
         guard [.bitcoin, .litecoin].contains(chain.family), let old = archive.native, old.chainID == chain.id, [.speedUp, .cancel, .cpfp].contains(action),
-              let profile = AccountProfile.find(old.profileID), let rate = BigUInt(rateText), rate > 0, rate <= 1_000_000 else { throw WalletError.invalid(L("message.invalid_utxo_management_type_or_fee_rate_use_integer_base")) }
+              let profile = AccountProfile.find(old.profileID) else { throw WalletError.invalid(L("message.invalid_utxo_management_type_or_fee_rate_use_integer_base")) }
+        let milliRate: BigUInt
+        let normalized: String
+        if chain.family == .bitcoin {
+            let choice = try BitcoinFeeRate(custom: rateText)
+            milliRate = choice.milli
+            normalized = choice.text
+        } else {
+            guard let rate = BigUInt(rateText), rate > 0, rate <= 1_000_000 else {
+                throw WalletError.invalid(L("message.invalid_utxo_management_type_or_fee_rate_use_integer_base"))
+            }
+            milliRate = rate * 1000
+            normalized = String(rate)
+        }
+        func targetFee(_ bytes: BigUInt) -> BigUInt { (milliRate * bytes + 999) / 1000 }
+        if action != .cpfp, old.payload.inputs.contains(where: { frozenInputs.contains($0.txid.lowercased() + ":" + String($0.index)) }) {
+            throw WalletError.invalid(L("btc.coins.frozen_error"))
+        }
         try await verifyUTXONetwork()
         let signed = try inspectUTXOArchive(archive)
         let source = try await rest("tx/" + archive.hash)
@@ -40,10 +60,15 @@ public extension NativeTransferClient {
             if change > 0 { index = 1; available = change }
             else if own == oldTo { index = 0; available = old.amount }
             else { throw WalletError.invalid(L("message.this_transaction_has_no_change_output_spendable_by_this_wallet")) }
+            guard !frozenInputs.contains(archive.hash.lowercased() + ":" + String(index)) else {
+                throw WalletError.invalid(L("btc.coins.frozen_error"))
+            }
             let spent = try await rest("tx/" + archive.hash + "/outspend/" + String(index))
             guard spent["spent"] == .bool(false) else { throw WalletError.invalid(L("message.the_change_was_already_spent_manage_the_existing_child_transaction")) }
-            let childSize = BigUInt(12 + inputSize + 43)
-            let packageTarget = rate * (signed + childSize)
+            let childSize = chain.family == .bitcoin
+                ? BigUInt(try BitcoinSize(profile: profile, recipient: own).vbytes(1, change: false))
+                : BigUInt(12 + inputSize + 43)
+            let packageTarget = targetFee(signed + childSize)
             minimum = max(childSize, packageTarget > originalFee ? packageTarget - originalFee : 1)
             fee = minimum
             guard available >= fee + 1000 else { throw WalletError.invalid(L("message.insufficient_change_for_the_cpfp_fee_and_a_non_dust")) }
@@ -53,11 +78,24 @@ public extension NativeTransferClient {
         } else {
             guard record.action != .cpfp else { throw WalletError.invalid(L("message.the_cpfp_child_spends_an_unconfirmed_parent_raise_the_parent")) }
             guard old.payload.replaceable == true else { throw WalletError.invalid(L("message.the_original_transaction_did_not_enable_rbf_cpfp_may_be")) }
-            let size = BigUInt(12 + old.payload.inputs.count * inputSize + (action == .cancel ? 43 : 86))
             let evictedFees = try await replacementPackageFees(rootHash: archive.hash)
-            minimum = max((originalFee * 125 + 99) / 100, evictedFees + size)
-            fee = max(minimum, rate * size)
             let total = try old.payload.inputs.reduce(BigUInt(0)) { try $0 + integer(.string($1.value)) }
+            func replacementFees(_ size: BigUInt) -> (BigUInt, BigUInt) {
+                let floor = max((originalFee * 125 + 99) / 100, evictedFees + size)
+                return (floor, max(floor, targetFee(size)))
+            }
+            if chain.family == .bitcoin {
+                let estimate = try BitcoinSize(profile: profile, recipient: action == .cancel ? old.sender : old.recipient)
+                let count = old.payload.inputs.count
+                (minimum, fee) = replacementFees(BigUInt(estimate.vbytes(count, change: false)))
+                if action != .cancel {
+                    let withChange = replacementFees(BigUInt(estimate.vbytes(count, change: true)))
+                    if total >= old.amount + withChange.1 + 1000 { (minimum, fee) = withChange }
+                    else if total >= old.amount + fee { fee = total - old.amount }
+                }
+            } else {
+                (minimum, fee) = replacementFees(BigUInt(12 + old.payload.inputs.count * inputSize + (action == .cancel ? 43 : 86)))
+            }
             if action == .cancel {
                 guard total >= fee + 1000 else { throw WalletError.invalid(L("message.insufficient_balance_for_the_cancellation_fee_and_a_non_dust")) }
                 recipient = chain.family == .litecoin ? try Litecoin.addressInfo(old.sender).canonicalAddress : old.sender; amount = total - fee; payload.to = recipient; payload.amount = String(amount); payload.change = "0"
@@ -70,14 +108,14 @@ public extension NativeTransferClient {
         }
         let built = try build(payload, profile: profile)
         guard let unsigned = built.unsigned else { throw WalletError.invalid(L("message.unable_to_build_the_utxo_management_preview")) }
-        let plan = NativeTransferPlan(chainID: chain.id, profileID: profile.id, family: chain.family, sender: old.sender, recipient: recipient, amount: amount, feeBudget: fee, preparedAt: Date(), details: [L("message.action_c19eeeca") + action.label, L("message.fee_ae20b6ea") + String(fee) + L("message.base_units_using_a_conservative_vbyte_upper_bound"), L("message.target_fee_rate") + String(rate) + L("message.base_units_vbyte"), action == .cpfp ? L("message.spends_local_change_to_raise_the_parent_child_package_fee") : L("message.reuses_all_original_inputs_replacement_and_cancellation_depend_on_miner"), L("message.node_replacement_and_descendant_policies_may_reject_the_transaction_no")], payload: payload, unsigned: unsigned)
-        return .init(plan: plan, original: archive, groupID: action == .cpfp ? UUID() : record.groupID, action: action, rate: rate, minimumFee: minimum)
+        let plan = NativeTransferPlan(chainID: chain.id, profileID: profile.id, family: chain.family, sender: old.sender, recipient: recipient, amount: amount, feeBudget: fee, preparedAt: Date(), details: [L("message.action_c19eeeca") + action.label, L("message.fee_ae20b6ea") + String(fee) + L("message.base_units_using_a_conservative_vbyte_upper_bound"), L("message.target_fee_rate") + normalized + (chain.family == .bitcoin ? " sat/vB" : L("message.base_units_vbyte")), action == .cpfp ? L("message.spends_local_change_to_raise_the_parent_child_package_fee") : L("message.reuses_all_original_inputs_replacement_and_cancellation_depend_on_miner"), L("message.node_replacement_and_descendant_policies_may_reject_the_transaction_no")], payload: payload, unsigned: unsigned)
+        return .init(plan: plan, original: archive, groupID: action == .cpfp ? UUID() : record.groupID, action: action, rateText: normalized, milliRate: milliRate, minimumFee: minimum)
     }
     func revalidateUTXOManagement(_ preview: UTXOManagementPreview) async throws {
         guard !preview.isExpired, preview.plan.chainID == chain.id, let old = preview.original.native, preview.plan.sender == old.sender else { throw WalletError.invalid(L("message.the_utxo_management_preview_expired_or_the_account_changed")) }
         let archive = preview.original
         let record = archive.activity?.transaction ?? TransactionRecord(groupID: preview.groupID, sender: old.sender, profileID: old.profileID, sequence: nil, nativeCost: old.amount + old.feeBudget)
-        let fresh = try await prepareUTXOManagement(archive: archive, record: record, action: preview.action, rateText: String(preview.rate))
+        let fresh = try await prepareUTXOManagement(archive: archive, record: record, action: preview.action, rateText: preview.rateText)
         guard preview.plan.feeBudget >= fresh.minimumFee, preview.plan.payload.inputs == fresh.plan.payload.inputs,
               preview.plan.payload.to == fresh.plan.payload.to, preview.plan.payload.amount == fresh.plan.payload.amount,
               preview.plan.payload.change == fresh.plan.payload.change, preview.plan.payload.fee == fresh.plan.payload.fee else { throw WalletError.invalid(L("message.inputs_descendant_fees_or_change_changed_preview_again")) }

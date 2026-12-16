@@ -11,7 +11,30 @@ struct TransferDraft {
 
 @MainActor extension AppModel {
     var reservedUTXOInputs: Set<String> { Set(local.activities.filter { $0.chainID == chainID && $0.phase != .discarded }.flatMap { $0.transaction?.spentOutputs ?? [] }) }
-    func nativeClient() -> NativeTransferClient { .init(transport: TorTransport(gate: gate), chain: chain, isolation: isolationKey, reservedInputs: reservedUTXOInputs) }
+    var frozenBitcoinOutputs: Set<String> { local.frozenBitcoinOutputs ?? [] }
+    func nativeClient() -> NativeTransferClient {
+        .init(transport: TorTransport(gate: gate), chain: chain, isolation: isolationKey,
+              reservedInputs: reservedUTXOInputs, frozenInputs: frozenBitcoinOutputs)
+    }
+
+    func setBitcoinFrozen(_ coin: UnspentOutput, frozen: Bool) async throws {
+        guard unlocked, !busy, chain.family == .bitcoin, !reservedUTXOInputs.contains(coin.id) else {
+            throw WalletError.invalid(L("btc.coins.changed"))
+        }
+        let session = epoch
+        busy = true
+        defer { if epoch == session { busy = false } }
+        let previous = local.frozenBitcoinOutputs
+        var next = frozenBitcoinOutputs
+        if frozen { next.insert(coin.id) } else { next.remove(coin.id) }
+        local.frozenBitcoinOutputs = next
+        do { try await saveLocal() }
+        catch {
+            if epoch == session { local.frozenBitcoinOutputs = previous }
+            throw error
+        }
+        guard epoch == session else { throw WalletError.locked }
+    }
     func ensureNativeAccountAvailable() throws {
         guard ![.bitcoin, .litecoin].contains(chain.family) else { return }
         if activities.contains(where: { $0.isUnresolved && ($0.transaction?.sender == address || $0.transaction == nil) }) { throw WalletError.invalid(L("message.this_account_has_an_unverified_transaction_confirm_its_status_expiry")) }

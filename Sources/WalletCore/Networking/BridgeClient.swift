@@ -23,11 +23,8 @@ extension BridgeClient {
         }
         let sent: BigUInt, expectedLD: BigUInt, minimum: BigUInt, fee: BigUInt
         if source.bridgeProtocol == .allbridgeOFT {
-            let adminFee = state.admin == 0 ? 0 : max(1, units * BigUInt(state.admin) / 10_000)
-            guard units > adminFee else { throw WalletError.invalid(L("message.the_amount_cannot_cover_the_bridge_s_token_fee")) }
-            sent = units - adminFee
-            minimum = sent - sent * BigUInt(slippageBP) / 10_000
-            expectedLD = try await reads.uint(source.contract, "receiveAmount(address,uint256,uint256)", [BridgeEndpoint.evmAddress(source.tokenAddress, chain: from.chain), String(destination.protocolID), String(units)])
+            (sent, minimum) = try Self.allbridgeAmounts(units: units, admin: state.admin, slippage: slippageBP)
+            expectedLD = try await Self.allbridgeOutput(source: source, destination: destination, amount: units, reads: reads)
             fee = try await reads.uint(source.contract, "relayerFee(address,uint256,uint256)", [BridgeEndpoint.evmAddress(source.tokenAddress, chain: from.chain), String(destination.protocolID), String(sent)])
         } else {
             let params = try Self.sendParam(destination: destination, recipient: recipient, amount: units, minimum: 0)
@@ -45,9 +42,23 @@ extension BridgeClient {
         let minimumOut = try Self.convert(minimum, from: source.decimals, to: destination.decimals)
         return BridgeQuote(source: source, destination: destination, sender: sender, recipient: recipient, amount: units, expectedDestination: out, minimumDestination: minimumOut, nativeFee: fee, adminFeeBP: state.admin, slippageBP: slippageBP, sourceOFT: state.oft, destinationOFT: remote.oft, sendAmount: sent, minimumLD: minimum, quotedAt: Date())
     }
+    private static func allbridgeAmounts(units: BigUInt, admin: UInt32, slippage: UInt32) throws -> (BigUInt, BigUInt) {
+        let fee = admin == 0 ? 0 : max(1, units * BigUInt(admin) / 10_000)
+        guard units > fee else { throw WalletError.invalid(L("message.the_amount_cannot_cover_the_bridge_s_token_fee")) }
+        let net = units - fee
+        return (net, net - net * BigUInt(slippage) / 10_000)
+    }
+    private static func allbridgeOutput(source: BridgeDeployment, destination: BridgeDeployment,
+                                        amount: BigUInt, reads: ContractReadSession) async throws -> BigUInt {
+        let token = try BridgeEndpoint.evmAddress(source.tokenAddress, chain: reads.chain)
+        // receiveAmount takes the gross debit. The relayer fee uses the net amount.
+        return try await reads.uint(source.contract, "receiveAmount(address,uint256,uint256)",
+                                    [token, String(destination.protocolID), String(amount)])
+    }
     public func needsApproval(_ quote: BridgeQuote) async throws -> Bool {
-        guard !quote.isExpired else { throw WalletError.invalid(L("message.bridge_quote_expired")) }
-        return try await endpoint(quote.source.networkID).allowance(owner: quote.sender, token: quote.source.token, spender: quote.source.contract) < quote.amount
+        let from = try endpoint(quote.source.networkID)
+        try Self.validateIntent(quote, sender: quote.sender, chain: from.chain)
+        return try await from.allowance(owner: quote.sender, token: quote.source.token, spender: quote.source.contract) < quote.amount
     }
     public func prepareApproval(_ quote: BridgeQuote) async throws -> BridgeTransactionPlan {
         let from = try endpoint(quote.source.networkID)
@@ -90,6 +101,17 @@ extension BridgeClient {
         guard !quote.isExpired, quote.source.networkID == chain.id, quote.source.isTestnet == chain.isTestnet, BridgeCatalog.find(quote.source.id) == quote.source,
               BridgeCatalog.destinations(for: quote.source).contains(quote.destination), BridgeEndpoint.same(sender, quote.sender, chain: chain), quote.amount > 0, (1...1000).contains(quote.slippageBP) else { throw WalletError.invalid(L("message.bridge_preview_expired_or_the_account_route_changed")) }
         _ = try BridgeEndpoint.word(quote.recipient, networkID: quote.destination.networkID)
+        guard quote.amount.bitWidth <= 128, quote.nativeFee > 0, quote.nativeFee.bitWidth <= (chain.family == .tron ? 63 : 128),
+              quote.minimumLD > 0, quote.minimumLD.bitWidth <= 128, quote.expectedDestination >= quote.minimumDestination,
+              try convert(quote.minimumLD, from: quote.source.decimals, to: quote.destination.decimals) == quote.minimumDestination else {
+            throw WalletError.invalid(L("message.invalid_bridge_quote_minimum_amount_or_message_fee"))
+        }
+        if quote.source.bridgeProtocol == .allbridgeOFT {
+            let (net, minimum) = try allbridgeAmounts(units: quote.amount, admin: quote.adminFeeBP, slippage: quote.slippageBP)
+            guard net == quote.sendAmount, minimum == quote.minimumLD else {
+                throw WalletError.invalid(L("message.invalid_bridge_quote_minimum_amount_or_message_fee"))
+            }
+        }
     }
     static func revalidate(_ quote: BridgeQuote, sender: String, endpoint: BridgeEndpoint) async throws {
         try validateIntent(quote, sender: sender, chain: endpoint.chain)
@@ -102,13 +124,20 @@ extension BridgeClient {
             let peer = try await reads.read(state.oft, "peers(uint32)", [String(quote.destination.endpointID)])
             let expectedPeer = try Data(strictHex: BridgeEndpoint.word(quote.destinationOFT, networkID: quote.destination.networkID))
             guard peer == expectedPeer else { throw WalletError.invalid(L("message.the_oft_destination_peer_changed")) }
+            let output = try await allbridgeOutput(source: quote.source, destination: quote.destination, amount: quote.amount, reads: reads)
+            guard output.bitWidth <= 128, output >= quote.minimumLD else {
+                throw WalletError.invalid(L("bridge.output_changed"))
+            }
             let current = try await reads.uint(quote.source.contract, "relayerFee(address,uint256,uint256)", [BridgeEndpoint.evmAddress(token.contract, chain: endpoint.chain), String(quote.destination.protocolID), String(quote.sendAmount)])
+            guard current > 0 else { throw WalletError.invalid(L("message.invalid_bridge_quote_minimum_amount_or_message_fee")) }
             guard current <= quote.nativeFee else { throw WalletError.invalid(L("message.the_bridge_message_fee_exceeds_the_preview")) }
         } else {
             let param = try sendParam(destination: quote.destination, recipient: quote.recipient, amount: quote.amount, minimum: quote.minimumLD)
             let receipt = try oftReceipt(await reads.read(quote.source.contract, "quoteOFT(" + sendTuple + ")", [param]))
             let fees = try ContractABI.uintWords(await reads.read(quote.source.contract, "quoteSend(" + sendTuple + ",bool)", [param, "false"]), count: 2)
-            guard receipt.received >= quote.minimumLD, receipt.sent <= quote.amount, fees[0] <= quote.nativeFee, fees[1] == 0 else { throw WalletError.invalid(L("message.stargate_amount_or_fees_exceed_the_preview")) }
+            guard quote.amount >= receipt.minimum, quote.amount <= receipt.maximum, receipt.received >= quote.minimumLD,
+                  receipt.sent == quote.sendAmount, receipt.sent <= quote.amount,
+                  fees[0] > 0, fees[0] <= quote.nativeFee, fees[1] == 0 else { throw WalletError.invalid(L("message.stargate_amount_or_fees_exceed_the_preview")) }
         }
     }
     static func arguments(_ quote: BridgeQuote) throws -> (signature: String, arguments: [String]) {

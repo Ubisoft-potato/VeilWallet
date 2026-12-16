@@ -11,7 +11,16 @@ private struct TronMock: PrivateRequesting {
         let body = try request.body.map { try JSONDecoder().decode(JSONValue.self, from: $0) }
         let response: JSONValue
         func word(_ n: BigUInt) -> String { ContractABI.word(n).hexString }
-        if request.url.host == "open.sun.io", scenario == "sunDenied" { throw WalletError.http(403) }
+        if request.url.host == "open.sun.io" {
+            switch scenario {
+            case "sunDenied": throw WalletError.http(403)
+            case "sunLimited": throw WalletError.http(429)
+            case "sunCooldown": throw WalletError.rateLimited(15)
+            case "sunInvalid": return Data(#"{"code":0,"data":[{}]}"#.utf8)
+            case "sunCancelled": throw CancellationError()
+            default: break
+            }
+        }
         switch request.url.path {
         case "/wallet/getblockbynum": response = .object(["blockID": .string(scenario == "wrongChain" ? String(repeating: "0", count: 64) : tronGenesis)])
         case "/wallet/getcontract": response = .object(["bytecode": .string(scenario == "noCode" ? "" : "6000")])
@@ -54,6 +63,37 @@ struct TronDexTests {
         }
         let alternate = try await dex.quote(sender: sender, input: nil, output: token, amount: "1", mode: .v2)
         #expect(alternate.invocation.contract == TronDexClient.v2Router)
+    }
+
+    @Test(arguments: [true, false])
+    func deniedRouteCanOfferOneSameRouterQuote(payingTRX: Bool) async throws {
+        let reads = CountingReads(TronMock(scenario: "sunDenied"))
+        let dex = TronDexClient(client: .init(transport: reads, chain: client().chain, isolation: "test"))
+        let token = try Token(chainID: TronAddress.chainID, contract: testUSDT, symbol: "USDT", decimals: 6)
+        let owner = try account().address
+        let input = payingTRX ? nil : token
+        let quote = try await dex.quote(sender: owner, input: input, output: payingTRX ? token : nil, amount: "1",
+                                        slippageBPS: 100, mode: .smart, allowOnChainFallback: true)
+        #expect(quote.usedOnChainFallback)
+        #expect(quote.invocation.contract == TronDexClient.universalRouter)
+        #expect(quote.minimumOut == 297_000)
+        #expect(quote.hops.map(\.version) == (payingTRX ? ["wtrx", "v2"] : ["v2", "wtrx"]))
+        let intent = try TronDexAuthorization(chain: client().chain, sender: owner, input: input, amount: "1", mode: .smart)
+        #expect(quote.authorization == intent)
+        #expect(await reads.calls["/apiv2/quote/swap/routerUniversal"] == 1)
+    }
+
+    @Test(arguments: ["sunLimited", "sunCooldown", "sunInvalid", "sunCancelled"])
+    func invalidOrCancelledSUNRequestsDoNotChangeRoute(_ scenario: String) async throws {
+        let dex = TronDexClient(client: client(scenario))
+        let token = try Token(chainID: TronAddress.chainID, contract: testUSDT, symbol: "USDT", decimals: 6)
+        let owner = try account().address
+        do {
+            _ = try await dex.quote(sender: owner, input: nil, output: token, amount: "1", allowOnChainFallback: true)
+            Issue.record("Unexpected SUN fallback")
+        } catch is CancellationError { #expect(scenario == "sunCancelled") }
+        catch is SunRouteUnavailable { #expect(scenario == "sunLimited" || scenario == "sunCooldown") }
+        catch WalletError.invalid { #expect(scenario == "sunInvalid") }
     }
 
     @Test(arguments: [true, false])

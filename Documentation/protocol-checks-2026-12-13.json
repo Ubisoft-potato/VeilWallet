@@ -167,6 +167,24 @@
       "uniswap-v3-81457"
     ]
   },
+  "localPrivacyRecheck": {
+    "passedPools": 8,
+    "localTransactions": 16,
+    "replaysRejected": 8
+  },
+  "tronAllbridgePreparation": {
+    "publicTorReadOnly": "quote, allowance, exact approval simulation, unsigned build and revalidation passed",
+    "offlineSigningWithMockRPC": ["allowance reset", "exact approval", "bridge call"],
+    "broadcast": false,
+    "destinationDeliveryVerified": false
+  },
+  "bridgeForkRecheck": {
+    "localTransactions": 9,
+    "rejectedGatewayBatches": 2,
+    "stargate-usdt-eth": "source confirmed, destination unverified",
+    "stargate-usdt-bsc": "source confirmed, destination unverified",
+    "allbridge-oft-eth": "source confirmed, destination unverified"
+  },
   "publicTestnetRecheck": {
     "sepoliaSwaps": {
       "canonicalReceipts": 10,
@@ -183,6 +201,29 @@
       "destinationReceiptVerified": false,
       "result": "unverified",
       "resent": false,
+      "packetRecheck": {
+        "sourceGUIDMatchesPathAndNonce": true,
+        "inboundChannelReachedNonce": true,
+        "payloadHashStored": false,
+        "guidScanFirstBlock": 148194530,
+        "guidScanLastBlock": 148196337,
+        "matchingEventFound": false,
+        "dataseedHistoricalStateAvailable": false,
+        "dataseedLogRPCError": -32005,
+        "endpointDeliveryScan": {
+          "firstBlock": 142110879,
+          "lastBlock": 148200278,
+          "pages": 122,
+          "eventsReturned": 4,
+          "matchingEventFound": false
+        },
+        "onFinalityScan": {
+          "archiveStateAvailable": false,
+          "checkedPages": 67,
+          "lastBlock": 142320253,
+          "matchingEventFound": false
+        }
+      },
       "recipientScan": {
         "firstBlock": 142110879,
         "lastBlock": 148194529,
@@ -201,10 +242,12 @@
       "HTTP 400",
       "transport 97",
       "HTTP 404",
-      "transport 97"
+      "transport 97",
+      "HTTP 403"
     ],
     "tron-v2": "simulation passed",
     "tron-local-v2": "simulation passed",
-    "tron-smart": "HTTP 403"
+    "tron-smart": "HTTP 403",
+    "tron-smart-on-chain-recovery": "same-router V2 quote and swap simulation passed after SUN HTTP 403"
   }
 }

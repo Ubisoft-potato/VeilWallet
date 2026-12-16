@@ -75,6 +75,56 @@ private struct TestnetMessages: Decodable {
         return candidate
     }
 
+    // ILayerZeroEndpointV2.PacketDelivered has no indexed arguments. Match
+    // the complete Origin and receiver locally. Even a perfect match only
+    // identifies a candidate: endpoint clearance is not a token receipt.
+    private struct PacketSearch {
+        let endpoint: String
+        let expected: Data
+        static let topic = BridgeClient.event("PacketDelivered((uint32,bytes32,uint64),address)")
+
+        func candidate(_ response: JSONValue, window: ClosedRange<BigUInt>) throws -> (String?, Int) {
+            guard case .array(let logs) = response, expected.count == 128 else {
+                throw WalletError.invalid("Invalid packet event response")
+            }
+            var hash: String?
+            for row in logs {
+                guard row["removed"] == .bool(false),
+                      row["address"]?.string?.lowercased() == endpoint.lowercased(),
+                      row["topics"] == .array([.string(Self.topic)]),
+                      let raw = row["data"]?.string, let data = try? Data(strictHex: raw), data.count == 128,
+                      let height = row["blockNumber"]?.string, window.contains(try Ethereum.decodeQuantity(height)) else {
+                    throw WalletError.invalid("Invalid endpoint delivery event")
+                }
+                guard data == expected else { continue }
+                guard hash == nil, let tx = row["transactionHash"]?.string,
+                      tx.hasPrefix("0x"), (try? Data(strictHex: tx).count) == 32 else {
+                    throw WalletError.invalid("Ambiguous or invalid packet delivery")
+                }
+                hash = tx
+            }
+            return (hash, logs.count)
+        }
+    }
+
+    @Test func packetSearchRequiresExactPathAndUniqueEvent() throws {
+        let path = (1...4).reduce(Data()) { $0 + ContractABI.word(BigUInt($1)) }
+        let fixture = PacketSearch(endpoint: "pool", expected: path)
+        let tx = "0x" + String(repeating: "ab", count: 32)
+        func row(_ data: Data) -> JSONValue {
+            .object(["address": .string("pool"), "removed": .bool(false), "blockNumber": .string("0x8"),
+                     "topics": .array([.string(PacketSearch.topic)]), "transactionHash": .string(tx),
+                     "data": .string("0x" + data.hexString)])
+        }
+        let match = row(path)
+        let other = row(path.prefix(64) + ContractABI.word(42) + path.suffix(32))
+        let result = try fixture.candidate(.array([other, match]), window: 7...9)
+        #expect(result.0 == tx && result.1 == 2)
+        #expect(try fixture.candidate(.array([other]), window: 7...9).0 == nil)
+        #expect(throws: WalletError.self) { try fixture.candidate(.array([match, match]), window: 7...9) }
+        #expect(throws: WalletError.self) { try fixture.candidate(.array([match]), window: 9...10) }
+    }
+
     // Only for the dedicated recipient which has never spent this test token.
     private static func logWindow(start: BigUInt, tip: BigUInt, reached: (BigUInt) async throws -> Bool) async throws -> ClosedRange<BigUInt>? {
         guard tip >= start, tip.bitWidth <= 64 else { throw WalletError.invalid("Invalid destination height") }
@@ -145,12 +195,12 @@ private struct TestnetMessages: Decodable {
         try await remote.verifyChain()
         // A completed send can still be delivered when fresh quotes are offline.
         // BridgeClient.status rechecks the source identity and canonical receipt.
+        let messaging = "0xfB112f7FC5725de9F630abB23E4916d6fd7526d3"
+        let remoteMessaging = "0xe19525580913971d220dBa3BbD01eE2A0b1adc6F"
         if !recheck {
             try await rpc.verifyChain()
             // Official pinned deployment artifacts identify these TokenMessaging
             // contracts; the actual on-chain EIDs and peers must agree in both directions.
-            let messaging = "0xfB112f7FC5725de9F630abB23E4916d6fd7526d3"
-            let remoteMessaging = "0xe19525580913971d220dBa3BbD01eE2A0b1adc6F"
             for (client, pool, endpointID) in [(rpc, source, source.endpointID), (remote, destination, destination.endpointID)] {
                 let endpoint = try await ContractABI.address(client.readContract(ContractInvocation(contract: pool.contract, signature: "endpoint()", arguments: [])))
                 try #require(try await ContractABI.uint(client.readContract(ContractInvocation(contract: endpoint, signature: "eid()", arguments: []))) == BigUInt(endpointID))
@@ -265,13 +315,51 @@ private struct TestnetMessages: Decodable {
         // A prior diagnostic can direct the search even while the source RPC
         // has a gap. Never carry over a verified state from a saved file.
         observedRecord.invalidateDelivery()
+        let searchPackets = recheck && ProcessInfo.processInfo.environment["VEIL_STARGATE_PACKET_SCAN"] == "1"
+        var packetSearch: PacketSearch?
+        var packetEvents = 0
         let diagnostic = base.appendingPathComponent("stargate-message-diagnostic.json")
         if recheck, let data = try? Data(contentsOf: diagnostic),
            let hint = try? JSONDecoder().decode(JSONValue.self, from: data),
            hint["sourceHash"]?.string?.lowercased() == pending.sourceHash.lowercased(),
            let guid = hint["guid"]?.string, guid.hasPrefix("0x"), (try? Data(strictHex: guid).count) == 32 {
             observedRecord.guid = guid.lowercased()
+            if searchPackets || ProcessInfo.processInfo.environment["VEIL_STARGATE_PACKET_CHECK"] == "1" {
+                let checked = try await bridge.status(record: observedRecord, sourceHash: pending.sourceHash)
+                guard checked.record.verifiedSourceHash == pending.sourceHash,
+                      let number = hint["packetNonce"]?.string, let nonce = UInt64(number), nonce > 0 else {
+                    throw WalletError.invalid("Cannot bind the packet to a confirmed source")
+                }
+                print("Stargate source receipt and GUID verified")
+                let sender = try BridgeEndpoint.word(messaging, networkID: source.networkID)
+                let receiver = try BridgeEndpoint.word(remoteMessaging, networkID: destination.networkID)
+                // Bind the diagnostic nonce to the canonical event before checking
+                // the destination channel. A cleared packet alone proves no credit.
+                var packet = Data(ContractABI.word(BigUInt(nonce)).suffix(8))
+                packet.append(ContractABI.word(BigUInt(source.endpointID)).suffix(4))
+                packet.append(try Data(strictHex: sender))
+                packet.append(ContractABI.word(BigUInt(destination.endpointID)).suffix(4))
+                packet.append(try Data(strictHex: receiver))
+                guard packet.keccak256 == (try Data(strictHex: guid)) else {
+                    throw WalletError.invalid("Testnet packet path or nonce mismatch")
+                }
+                let endpoint = try await ContractABI.address(remote.readContract(ContractInvocation(contract: destination.contract, signature: "endpoint()", arguments: [])))
+                if searchPackets {
+                    var event = ContractABI.word(BigUInt(source.endpointID))
+                    event.append(try Data(strictHex: sender))
+                    event.append(ContractABI.word(BigUInt(nonce)))
+                    event.append(try Data(strictHex: receiver))
+                    packetSearch = PacketSearch(endpoint: endpoint, expected: event)
+                }
+                let path = [remoteMessaging, String(source.endpointID), sender]
+                let lazy = try await ContractABI.uint(remote.readContract(ContractInvocation(contract: endpoint, signature: "lazyInboundNonce(address,uint32,bytes32)", arguments: path)))
+                let payload = try await ContractABI.uint(remote.readContract(ContractInvocation(contract: endpoint, signature: "inboundPayloadHash(address,uint32,bytes32,uint64)", arguments: path + [number])))
+                try #require(lazy.bitWidth <= 64)
+                print(lazy >= nonce ? "Inbound channel has reached this nonce" : "Inbound channel is behind this nonce")
+                print(payload == 0 ? "No stored inbound payload hash" : "Inbound payload hash present")
+            }
         }
+        if searchPackets && packetSearch == nil { throw WalletError.invalid("Missing matching packet diagnostic") }
         var sawSource = false
         var candidateHash: String?
         if recheck, ProcessInfo.processInfo.environment["VEIL_STARGATE_TESTNET_INDEX"] == "1",
@@ -303,6 +391,7 @@ private struct TestnetMessages: Decodable {
         var pageSize: BigUInt = 50_000
         var initialTip: BigUInt?
         var triedArchive = false
+        let archiveFirst = recheck && ProcessInfo.processInfo.environment["VEIL_STARGATE_ARCHIVE_FIRST"] == "1"
         let maxPages = 128
         let searchCredits = recheck && ProcessInfo.processInfo.environment["VEIL_STARGATE_RECIPIENT_SCAN"] == "1"
         while Date() < deadline {
@@ -341,7 +430,7 @@ private struct TestnetMessages: Decodable {
                 // Historical state can be pruned independently of indexed logs.
                 // Probe the balance once, then resume at the first unchecked
                 // block if the provider cannot supply that state.
-                if pages >= 20 && !triedArchive && tip - cursor >= 2_000 {
+                if (archiveFirst || pages >= 20) && !triedArchive && tip - cursor >= 2_000 {
                     triedArchive = true
                     let token = try destination.token
                     let data = "0x70a08231" + String(try BridgeEndpoint.word(owner, networkID: destination.networkID).dropFirst(2))
@@ -352,13 +441,26 @@ private struct TestnetMessages: Decodable {
                                 .string(Ethereum.quantity(height))
                             ])
                             return balance >= expected
-                        }) { window = hint }
+                        }) {
+                            print("Historical balance narrowed the candidate window")
+                            window = hint
+                        }
                     } catch WalletError.rpcRejected(let code) where [-32000, -32001, -32603, 4444].contains(code) {
                         print("Historical state unavailable. Continuing the bounded event scan")
                     }
                 }
                 do {
-                    if searchCredits {
+                    if let packetSearch {
+                        let result = try await remote.call("eth_getLogs", params: [.object([
+                            "address": .string(packetSearch.endpoint),
+                            "fromBlock": .string(Ethereum.quantity(window.lowerBound)),
+                            "toBlock": .string(Ethereum.quantity(window.upperBound)),
+                            "topics": .array([.string(PacketSearch.topic)])
+                        ])])
+                        let (candidate, count) = try packetSearch.candidate(result, window: window)
+                        packetEvents += count
+                        candidateHash = candidate
+                    } else if searchCredits {
                         candidateHash = try await Self.creditCandidate(remote: remote, token: destination.token,
                                                                        recipient: owner, minimum: minimum, window: window)
                     } else {
@@ -387,6 +489,7 @@ private struct TestnetMessages: Decodable {
             try await Task.sleep(for: .seconds(5))
         }
         if candidateHash == nil {
+            if searchPackets { print("Endpoint delivery events checked: " + String(packetEvents)) }
             print("Checked destination event pages: " + String(pages))
             if cursor > scanStart { print("Next unscanned destination block: " + String(cursor)) }
             throw WalletError.invalid("No matching destination event found in the checked blocks")

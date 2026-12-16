@@ -31,15 +31,24 @@ enum DexProbe {
                 // Fixed public fixtures only; no private vault or signer.
                 let token = try Token(chainID: chain.id, contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", symbol: "USDT", decimals: 6)
                 for (mode, local) in [(TronDexMode.v2, false), (.smart, true), (.smart, false)] {
-                    let label = local ? "SUN Universal Router via on-chain V2" : mode.name
-                    let probeID = local ? "tron-local-v2" : "tron-" + mode.rawValue
+                    var label = local ? "SUN Universal Router via on-chain V2" : mode.name
+                    var probeID = local ? "tron-local-v2" : "tron-" + mode.rawValue
                     var stage = "quote"
                     do {
                         // Caller and reviewed recipient must coincide. The public
                         // WTRX contract works for SUN; V2 additionally rejects pool
                         // tokens as receivers, so use its published deployer there.
                         let caller = mode == .smart ? TronDexClient.wrapped : "TU3rMHyWHzeEJBReWLzHko728hbz6MtfNg"
-                        let quote = try await TronDexClient(client: client).quote(sender: caller, input: nil, output: token, amount: "1", mode: mode, localV2Path: local)
+                        let quote = try await TronDexClient(client: client).quote(sender: caller, input: nil, output: token, amount: "1", mode: mode, localV2Path: local,
+                                                                                  allowOnChainFallback: args.contains("--tron-recovery"))
+                        if quote.usedOnChainFallback {
+                            rows.append(Row(id: probeID, venue: label, chainID: chain.id, status: "UNAVAILABLE", message: "SUN quote HTTP 403"))
+                            TorSmoke.output("UNAVAILABLE: SUN route service HTTP 403")
+                            probeID = "tron-smart-on-chain-recovery"
+                            label = "SUN Universal Router on-chain V2 after HTTP 403"
+                            guard quote.mode == .smart, quote.invocation.contract == TronDexClient.universalRouter,
+                                  quote.hops.map(\.version) == ["wtrx", "v2"] else { throw WalletError.invalid("TRON route mismatch") }
+                        }
                         guard quote.minimumOut > 0 else { throw WalletError.invalid("TRON quote") }
                         stage = "swap simulation"
                         _ = try await client.read(quote.invocation, sender: caller)

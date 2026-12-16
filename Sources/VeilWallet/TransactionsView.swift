@@ -176,8 +176,8 @@ private struct TransactionGroupView: View {
             }
             if [.bitcoin, .litecoin].contains(model.chain.family), record.broadcastAttempts > 0 {
                 ActionFlow {
-                    WalletInput(L("message.integer_base_units_vbyte"), text: $rate).frame(width: 180)
-                    Button(L("message.read_node_fee_rate")) { run { rate = String(try await model.nativeClient().suggestedUTXOFeeRate()) } }.disabled(!model.ready || busy)
+                    WalletInput(model.chain.family == .bitcoin ? L("btc.custom_units") : L("message.integer_base_units_vbyte"), text: $rate).frame(width: 180)
+                    Button(L("message.read_node_fee_rate")) { run { rate = try await model.nativeClient().suggestedUTXOFeeRateText() } }.disabled(!model.ready || busy)
                     Button(L("message.rbf_speed_up")) { utxo(record.action == .cancel ? .cancel : .speedUp) }.disabled(rate.isEmpty || !model.ready || busy)
                     Button(L("message.rbf_cancellation")) { utxo(.cancel) }.disabled(rate.isEmpty || !model.ready || busy)
                     Button(L("transaction.cpfp_abbreviation")) { utxo(.cpfp) }.disabled(rate.isEmpty || !model.ready || busy)

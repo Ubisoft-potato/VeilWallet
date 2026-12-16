@@ -61,6 +61,9 @@ struct TronDexSwapView: View {
                     if let quote {
                         Panel(padding: 14) {
                             VStack(alignment: .leading, spacing: 10) {
+                                if quote.usedOnChainFallback {
+                                    Text(L("tron.on_chain_fallback")).font(.callout).foregroundStyle(.orange)
+                                }
                                 Text(L("message.estimated_output") + outputAmount(quote.amountOut, quote: quote))
                                 Text(L("message.minimum_received_7e1529eb") + outputAmount(quote.minimumOut, quote: quote)).foregroundStyle(Color.veilGreen)
                                 Text(L("message.route_43808135") + quote.hops.map(\.version).joined(separator: " → ")).font(.system(size: 11))
@@ -214,7 +217,7 @@ struct TronDexSwapView: View {
                     plan = next; return
                 }
                 progress = "tron.auth_ready"
-                let fresh = try await dex.quote(sender: sender, input: input, output: output, amount: amount, slippageBPS: bps, mode: mode, localV2Path: localV2Path)
+                let fresh = try await dex.quote(sender: sender, input: input, output: output, amount: amount, slippageBPS: bps, mode: mode, localV2Path: localV2Path, allowOnChainFallback: true)
                 let needed = try await dex.approvalRequirement(fresh, sender: sender)
                 guard !Task.isCancelled, model.ready, isCurrent() else { return }
                 if needed != .none {
@@ -278,6 +281,9 @@ struct TronTransactionReviewView: View {
                     ReviewDetail(L("message.target_contract"), plan.recipient)
                     if let quote = plan.bridge { BridgeQuoteDetails(quote: quote) }
                     if let quote = plan.swap {
+                        if quote.usedOnChainFallback {
+                            Text(L("tron.on_chain_fallback")).font(.callout).foregroundStyle(.orange)
+                        }
                         ReviewDetail(L("message.pay"), Ethereum.formatUnits(quote.amountIn, decimals: quote.input?.decimals ?? 6, precision: 18) + " " + (quote.input?.symbol ?? "TRX"))
                         ReviewDetail(L("message.minimum_received"), Ethereum.formatUnits(quote.minimumOut, decimals: quote.output?.decimals ?? 6, precision: 18) + " " + (quote.output?.symbol ?? "TRX"))
                         ReviewDetail(L("tron.swap_deadline"), Date(timeIntervalSince1970: TimeInterval(quote.deadline)).formatted(date: .abbreviated, time: .standard))

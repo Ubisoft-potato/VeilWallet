@@ -22,6 +22,12 @@ EVM combines node latest/pending with all unconsumed local signatures. Same-nonc
 
 Speed-up preserves recipient, amount, calldata, minimum output and protocol deadline. Default price bump is at least 25%; EIP-1559 raises both maxFee and priorityFee. Nodes may require more. Recheck chain, sequence, balance, simulation and extra fees before signing. Cancellation uses the same nonce and a zero-value self-transfer; delegated/contract-code accounts cannot use this flow. Original and cancel compete: **requesting cancellation does not establish cancellation**, and executed transfers cannot be reversed.
 
+For Bitcoin the replacement and child previews retain up to three
+decimal places of the sat/vB target through the final recheck. CPFP
+prices the signed parent and child together. A replacement fee can
+exceed the target because of the required bump or displaced descendants.
+Litecoin keeps integer litoshi/vB rates.
+
 BTC/LTC RBF keeps all original inputs and adds none. Speed-up does not reduce payment; fees use change. Include node-provided unconfirmed descendant fees, at most 25 transactions, with conservative size/incremental fee bounds. Incomplete data blocks action. Old transactions without RBF do not assume Full RBF support. CPFP spends verified local change/self-output only, requires confirmed parent inputs, and supports neither multi-level children nor child RBF. Local change reservations block duplicate CPFP. Node package/replacement policy can still reject.
 
 ## Persistence and recovery
